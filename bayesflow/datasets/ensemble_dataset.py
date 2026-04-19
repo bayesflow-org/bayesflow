@@ -16,9 +16,13 @@ class EnsembleDataset(keras.utils.PyDataset):
     This dataset class is the recommended entry point for training ensembles.
     The wrapped dataset should meet the requirements of any single estimator in
     the :class:`~bayesflow.estimators.EnsembleEstimator`. `EnsembleDataset` supports
-    :class:`~bayesflow.datasets.OnlineDataset`, :class:`~bayesflow.datasets.OfflineDataset`,
-    and :class:`~bayesflow.datasets.DiskDataset` and returns a key-value pair for each
-    ensemble member, containing output of the same structure as the wrapped dataset.
+    :class:`~bayesflow.datasets.OnlineDataset` and any
+    :class:`~bayesflow.datasets.FiniteDataset` subclass
+    (:class:`~bayesflow.datasets.MemoryDataset`,
+    :class:`~bayesflow.datasets.MappedDataset`,
+    :class:`~bayesflow.datasets.DiskDataset`, ...) and returns a key-value pair
+    for each ensemble member, containing output of the same structure as the
+    wrapped dataset.
 
     The wrapper controls how much data is shared between ensemble members through the
     ``data_reuse`` parameter:
@@ -37,7 +41,7 @@ class EnsembleDataset(keras.utils.PyDataset):
         overlapping member batches (sharing is enforced per batch).
         This is implemented by :class:`~bayesflow.datasets.EnsembleOnlineDataset`.
 
-    **OfflineDataset / DiskDataset**
+    **FiniteDataset subclasses** (MemoryDataset, MappedDataset, DiskDataset, …)
         A member-specific subdataset (window into the full index set) is constructed once
         on initialization. Batches are drawn from these subdatasets and reshuffled on
         ``on_epoch_end`` (sharing is enforced at the subdataset level).
@@ -46,7 +50,8 @@ class EnsembleDataset(keras.utils.PyDataset):
     Parameters
     ----------
     dataset : keras.utils.PyDataset
-        A BayesFlow dataset (OnlineDataset, OfflineDataset, DiskDataset).
+        A BayesFlow dataset (:class:`~bayesflow.datasets.OnlineDataset` or any
+        :class:`~bayesflow.datasets.FiniteDataset` subclass).
     member_names: Sequence[str]
         Names of ensemble members, used as dictionary keys.
     data_reuse : float, default=1.0
@@ -55,7 +60,7 @@ class EnsembleDataset(keras.utils.PyDataset):
     drop_last : bool, optional
         Whether to drop the last step of each epoch if fewer than ``batch_size`` samples
         are left for it. If ``None`` (the default), the setting is inherited from the
-        wrapped dataset. Only applies to OfflineDataset / DiskDataset, since online
+        wrapped dataset. Only applies to FiniteDataset subclasses, since online
         simulation always produces full batches.
     """
 

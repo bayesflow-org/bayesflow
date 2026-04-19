@@ -7,7 +7,7 @@ import numpy as np
 
 import keras
 
-from bayesflow.datasets import OnlineDataset, OfflineDataset, DiskDataset
+from bayesflow.datasets import OnlineDataset, MemoryDataset, MappedDataset, DiskDataset
 from bayesflow.datasets.ensemble_dataset import EnsembleDataset
 from bayesflow.networks import InferenceNetwork, ScoringRuleNetwork, SummaryNetwork
 from bayesflow.simulators import Simulator
@@ -237,7 +237,7 @@ class EnsembleWorkflow(BasicWorkflow):
             metric evolution over epochs.
         """
 
-        dataset = OfflineDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
+        dataset = MemoryDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
         dataset = EnsembleDataset(dataset, member_names=self.member_names, data_reuse=data_reuse)
 
         return self._fit(
@@ -384,6 +384,75 @@ class EnsembleWorkflow(BasicWorkflow):
             pattern=pattern,
             batch_size=batch_size,
             load_fn=load_fn,
+            adapter=self.adapter,
+            augmentations=augmentations,
+        )
+
+        dataset = EnsembleDataset(dataset, member_names=self.member_names, data_reuse=data_reuse)
+
+        return self._fit(
+            dataset,
+            epochs,
+            strategy="offline",
+            keep_optimizer=keep_optimizer,
+            validation_data=validation_data,
+            **kwargs,
+        )
+
+    def fit_mapped(
+        self,
+        indices,
+        map_fn: Callable,
+        epochs: int = 100,
+        batch_size: int = 32,
+        data_reuse: float = 1.0,
+        keep_optimizer: bool = False,
+        validation_data: Mapping[str, np.ndarray] | int = None,
+        augmentations: Mapping[str, Callable] | Callable = None,
+        **kwargs,
+    ) -> keras.callbacks.History:
+        """
+        Train the ensemble of approximators using a finite index pool with on-demand sample construction.
+
+        Parameters
+        ----------
+        indices : Sequence
+            Finite sequence of index objects (integers, tuples, file paths, etc.)
+            passed verbatim to ``map_fn``.
+        map_fn : Callable
+            Function ``map_fn(index) -> dict[str, np.ndarray]`` that constructs a single
+            sample. The returned dict must not include a batch dimension.
+        epochs : int, optional
+            The number of training epochs, by default 100.
+        batch_size : int, optional
+            The batch size used for training, by default 32.
+        data_reuse : float, optional
+            Similarity of training data for ensemble members in ``[0, 1]``, by default 1.0.
+            See also :py:class:`bayesflow.datasets.EnsembleDataset`.
+        keep_optimizer : bool, optional
+            Whether to retain the current state of the optimizer after training,
+            by default False.
+        validation_data : Mapping[str, np.ndarray] or int, optional
+            A dictionary containing validation data. If an integer is provided,
+            that number of validation samples will be generated (if supported).
+            By default, no validation data is used.
+        augmentations : dict of str to Callable or Callable, optional
+            Augmentation(s) applied to every batch before the adapter.
+        **kwargs : dict, optional
+            Additional keyword arguments passed to the underlying `_fit` method.
+
+        Returns
+        -------
+        history : keras.callbacks.History
+            A history object containing training history, where keys correspond to
+            logged metrics (e.g., loss values) and values are arrays tracking
+            metric evolution over epochs.
+        """
+
+        dataset = MappedDataset(
+            indices=indices,
+            map_fn=map_fn,
+            batch_size=batch_size,
             adapter=self.adapter,
             augmentations=augmentations,
         )

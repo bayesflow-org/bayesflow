@@ -61,11 +61,23 @@ def test_unbiased_mmd_zero_expectation_under_null():
     assert abs(mean_est) < 4.0 * se_est
 
 
-def test_unbiased_mmd_requires_at_least_two_samples():
-    x = keras.ops.convert_to_tensor(np.zeros((1, 3), dtype="float32"))
-    y = keras.ops.convert_to_tensor(np.ones((4, 3), dtype="float32"))
+def test_unbiased_mmd_with_a_single_sample():
+    rng = np.random.default_rng(1)
+    x = keras.ops.convert_to_tensor(rng.standard_normal((1, 3)), dtype="float32")
+    y = keras.ops.convert_to_tensor(rng.standard_normal((9, 3)), dtype="float32")
 
-    with pytest.raises(ValueError, match="at least 2 samples"):
-        maximum_mean_discrepancy(x, y, unbiased=True)
-    with pytest.raises(ValueError, match="at least 2 samples"):
-        maximum_mean_discrepancy(y, x, unbiased=True)
+    # The size-1 set has no pairs, so its within-sample term is k(x, x) as in the biased estimator.
+    k_xx = keras.ops.convert_to_numpy(inverse_multiquadratic(x, x))
+    k_yy = keras.ops.convert_to_numpy(inverse_multiquadratic(y, y))
+    k_xy = keras.ops.convert_to_numpy(inverse_multiquadratic(x, y))
+    n = len(k_yy)
+    expected = k_xx[0, 0] + (k_yy.sum() - np.trace(k_yy)) / (n * (n - 1)) - 2.0 * k_xy.mean()
+
+    for a, b in [(x, y), (y, x)]:
+        actual = float(keras.ops.convert_to_numpy(maximum_mean_discrepancy(a, b, unbiased=True)))
+        assert np.isclose(actual, expected, rtol=1e-5, atol=1e-5)
+
+    y1 = keras.ops.convert_to_tensor(rng.standard_normal((1, 3)), dtype="float32")
+    unbiased = float(keras.ops.convert_to_numpy(maximum_mean_discrepancy(x, y1, unbiased=True)))
+    biased = float(keras.ops.convert_to_numpy(maximum_mean_discrepancy(x, y1)))
+    assert np.isclose(unbiased, biased, rtol=1e-6, atol=1e-6)

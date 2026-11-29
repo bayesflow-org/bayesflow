@@ -9,6 +9,15 @@ from typing import Literal
 from .kernels import gaussian, inverse_multiquadratic
 
 
+def _within_sample_mean(k: Tensor, num_samples) -> Tensor:
+    """Mean of the off-diagonal entries of a within-sample kernel matrix, or k(x, x) for a single sample."""
+    off_diagonal_sum = keras.ops.sum(
+        keras.ops.where(keras.ops.cast(keras.ops.eye(num_samples), "bool"), keras.ops.zeros_like(k), k)
+    )
+    num_pairs = keras.ops.cast(num_samples * (num_samples - 1), keras.ops.dtype(k))
+    return keras.ops.where(num_pairs > 0, off_diagonal_sum / keras.ops.maximum(num_pairs, 1.0), keras.ops.mean(k))
+
+
 @serializable("bayesflow.metrics")
 def maximum_mean_discrepancy(
     x: Tensor,
@@ -34,7 +43,8 @@ def maximum_mean_discrepancy(
     kernel   : str, optional (default - "inverse_multiquadratic")
         The (mixture of) kernels to be used for the MMD computation.
     unbiased : bool, optional (default - False)
-        Whether to use the unbiased MMD estimator. Default is False.
+        Whether to use the unbiased MMD estimator. Default is False. A sample set of size 1 has no pairs for its
+        within-sample term, so that term falls back to k(x, x), as in the biased estimator.
 
     Returns
     -------
@@ -60,21 +70,9 @@ def maximum_mean_discrepancy(
 
     if unbiased:
         m, n = keras.ops.shape(x)[0], keras.ops.shape(y)[0]
-        if (isinstance(m, int) and m < 2) or (isinstance(n, int) and n < 2):
-            raise ValueError(
-                f"The unbiased MMD estimator requires at least 2 samples in both x and y, got m={m} and n={n}."
-            )
-        k_xx = kernel_fn(x, x, **kwargs)
-        k_yy = kernel_fn(y, y, **kwargs)
-        k_xy = kernel_fn(x, y, **kwargs)
-        dtype = keras.ops.dtype(k_xx)
-        xx = keras.ops.sum(
-            keras.ops.where(keras.ops.cast(keras.ops.eye(m), "bool"), keras.ops.zeros_like(k_xx), k_xx)
-        ) / keras.ops.cast(m * (m - 1), dtype)
-        yy = keras.ops.sum(
-            keras.ops.where(keras.ops.cast(keras.ops.eye(n), "bool"), keras.ops.zeros_like(k_yy), k_yy)
-        ) / keras.ops.cast(n * (n - 1), dtype)
-        xy = keras.ops.mean(k_xy)
+        xx = _within_sample_mean(kernel_fn(x, x, **kwargs), m)
+        yy = _within_sample_mean(kernel_fn(y, y, **kwargs), n)
+        xy = keras.ops.mean(kernel_fn(x, y, **kwargs))
     else:
         xx = keras.ops.mean(kernel_fn(x, x, **kwargs))
         yy = keras.ops.mean(kernel_fn(y, y, **kwargs))

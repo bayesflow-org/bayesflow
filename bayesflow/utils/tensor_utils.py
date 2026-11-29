@@ -176,8 +176,10 @@ def weighted_mean(elements: Tensor, weights: Tensor = None) -> Tensor:
     elements : Tensor
         A tensor containing the elements to average.
     weights : Tensor, optional
-        Weights aligned with the leading (batch) axis of `elements`, e.g., of shape (batch_size,) or
-        (batch_size, 1). If None, the mean is computed without weights.
+        Weights aligned with the leading axes of `elements`, e.g., per-example weights of shape
+        (batch_size,) or per-position weights of shape (batch_size, sequence_length).
+        The result is the mean of the weighted elements, not a division by the sum of weights.
+        If None, the mean is computed without weights.
 
     Returns
     -------

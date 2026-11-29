@@ -69,12 +69,12 @@ def setup():
     import keras
     from bayesflow.utils import logging
 
-    if keras.backend.backend().lower() != os.environ["KERAS_BACKEND"].lower():
+    if keras.config.backend().lower() != os.environ["KERAS_BACKEND"].lower():
         logging.warning("Automatic backend selection failed, most likely because Keras was imported before BayesFlow.")
 
-    logging.info(f"Using backend {keras.backend.backend()!r}")
+    logging.info(f"Using backend {keras.config.backend()!r}")
 
-    if keras.backend.backend() == "torch":
+    if keras.config.backend() == "torch":
         import torch
 
         torch.autograd.set_grad_enabled(False)
@@ -100,14 +100,16 @@ setup()
 del setup
 
 from . import (
-    approximators,
     adapters,
     augmentations,
     datasets,
     diagnostics,
     distributions,
+    estimators,
     experimental,
+    masking,
     networks,
+    approximators,
     simulators,
     utils,
     scoring_rules,
@@ -116,6 +118,16 @@ from . import (
 
 from .adapters import Adapter
 from .datasets import OfflineDataset, OnlineDataset, DiskDataset, EnsembleDataset
+from .estimators import (
+    Estimator,
+    BasicEstimator,
+    AutoregressiveEstimator,
+    CompositionalEstimator,
+    ModelComparisonEstimator,
+    ScoringRuleEstimator,
+    EnsembleEstimator,
+    RatioEstimator,
+)
 from .approximators import (
     ContinuousApproximator,
     AutoregressiveApproximator,

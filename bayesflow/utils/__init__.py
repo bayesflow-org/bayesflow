@@ -2,9 +2,10 @@
 A collection of utility functions, mostly used for internal purposes.
 """
 
-from .keras_utils import resolve_seed, call_accepts_kwarg
+from .keras_utils import resolve_seed
 
 from . import (
+    importance_sampling,
     keras_utils,
     logging,
     numpy_utils,
@@ -56,6 +57,8 @@ from .git import (
 
 from .hparam_utils import find_batch_size, find_memory_budget
 from .integrate import integrate, integrate_stochastic, DETERMINISTIC_METHODS, STOCHASTIC_METHODS
+
+from .importance_sampling import importance_resample
 
 from .io import (
     pickle_load,
@@ -114,8 +117,6 @@ from .tensor_utils import (
     weighted_mean,
 )
 
-from .masks import MaskName, feature_mask, maybe_mask_tensor, sample_input_masks
-
 from .classification import calibration_curve, confusion_matrix
 
 from .validators import check_lengths_same
@@ -124,4 +125,6 @@ from ._docs import _add_imports_to_all
 
 from .logging import format_duration
 
-_add_imports_to_all(include_modules=["keras_utils", "logging", "numpy_utils", "rng", "serialization", "tree"])
+_add_imports_to_all(
+    include_modules=["importance_sampling", "keras_utils", "logging", "numpy_utils", "rng", "serialization", "tree"]
+)

@@ -1,6 +1,7 @@
 import keras
 import numpy as np
 import pytest
+from scipy.spatial.distance import mahalanobis
 from scipy.special import expit
 from scipy.stats import binom
 
@@ -578,7 +579,7 @@ def test_mmd_comparison_shapes(summary_network, adapter):
     reference_data = dict(observables=np.random.rand(100, 5))
     num_null_samples = 50
 
-    mock_approximator = bf.approximators.ContinuousApproximator(
+    mock_estimator = bf.estimators.BasicEstimator(
         adapter=adapter,
         inference_network=None,
         summary_network=summary_network,
@@ -587,7 +588,7 @@ def test_mmd_comparison_shapes(summary_network, adapter):
     mmd_observed, mmd_null = bf.diagnostics.metrics.summary_space_comparison(
         observed_data=observed_data,
         reference_data=reference_data,
-        approximator=mock_approximator,
+        estimator=mock_estimator,
         num_null_samples=num_null_samples,
         comparison_fn=bf.metrics.functional.maximum_mean_discrepancy,
     )
@@ -602,7 +603,7 @@ def test_mmd_comparison_positive(summary_network, adapter):
     reference_data = dict(observables=np.random.rand(100, 5))
     num_null_samples = 50
 
-    mock_approximator = bf.approximators.ContinuousApproximator(
+    mock_estimator = bf.estimators.BasicEstimator(
         adapter=adapter,
         inference_network=None,
         summary_network=summary_network,
@@ -611,7 +612,7 @@ def test_mmd_comparison_positive(summary_network, adapter):
     mmd_observed, mmd_null = bf.diagnostics.metrics.summary_space_comparison(
         observed_data=observed_data,
         reference_data=reference_data,
-        approximator=mock_approximator,
+        estimator=mock_estimator,
         num_null_samples=num_null_samples,
         comparison_fn=bf.metrics.functional.maximum_mean_discrepancy,
     )
@@ -626,7 +627,7 @@ def test_mmd_comparison_same_distribution(summary_network, adapter):
     reference_data = observed_data
     num_null_samples = 5
 
-    mock_approximator = bf.approximators.ContinuousApproximator(
+    mock_estimator = bf.estimators.BasicEstimator(
         adapter=adapter,
         inference_network=None,
         summary_network=summary_network,
@@ -635,7 +636,7 @@ def test_mmd_comparison_same_distribution(summary_network, adapter):
     mmd_observed, mmd_null = bf.diagnostics.metrics.summary_space_comparison(
         observed_data=observed_data,
         reference_data=reference_data,
-        approximator=mock_approximator,
+        estimator=mock_estimator,
         num_null_samples=num_null_samples,
         comparison_fn=bf.metrics.functional.maximum_mean_discrepancy,
     )
@@ -649,7 +650,7 @@ def test_mmd_comparison_different_distributions(summary_network, adapter):
     reference_data = dict(observables=np.random.normal(loc=0.5, scale=0.1, size=(100, 5)))
     num_null_samples = 50
 
-    mock_approximator = bf.approximators.ContinuousApproximator(
+    mock_estimator = bf.estimators.BasicEstimator(
         adapter=adapter,
         inference_network=None,
         summary_network=summary_network,
@@ -658,7 +659,7 @@ def test_mmd_comparison_different_distributions(summary_network, adapter):
     mmd_observed, mmd_null = bf.diagnostics.metrics.summary_space_comparison(
         observed_data=observed_data,
         reference_data=reference_data,
-        approximator=mock_approximator,
+        estimator=mock_estimator,
         num_null_samples=num_null_samples,
         comparison_fn=bf.metrics.functional.maximum_mean_discrepancy,
     )
@@ -671,7 +672,7 @@ def test_mmd_comparison_no_summary_network(adapter):
     reference_data = dict(observables=np.random.rand(100, 5))
     num_null_samples = 50
 
-    mock_approximator = bf.approximators.ContinuousApproximator(
+    mock_estimator = bf.estimators.BasicEstimator(
         adapter=adapter,
         inference_network=None,
         summary_network=None,
@@ -681,28 +682,108 @@ def test_mmd_comparison_no_summary_network(adapter):
         bf.diagnostics.metrics.summary_space_comparison(
             observed_data=observed_data,
             reference_data=reference_data,
-            approximator=mock_approximator,
+            estimator=mock_estimator,
             num_null_samples=num_null_samples,
             comparison_fn=bf.metrics.functional.maximum_mean_discrepancy,
         )
 
 
-def test_mmd_comparison_approximator_incorrect_instance():
-    """Test mmd_comparison raises ValueError for incorrect approximator instance."""
+def test_mmd_comparison_estimator_incorrect_instance():
+    """Test mmd_comparison raises ValueError for incorrect estimator instance."""
     observed_data = dict(observables=np.random.rand(10, 5))
     reference_data = dict(observables=np.random.rand(100, 5))
     num_null_samples = 50
 
-    class IncorrectApproximator:
+    class IncorrectEstimator:
         pass
 
-    mock_approximator = IncorrectApproximator()
+    mock_estimator = IncorrectEstimator()
 
     with pytest.raises(ValueError):
         bf.diagnostics.metrics.summary_space_comparison(
             observed_data=observed_data,
             reference_data=reference_data,
-            approximator=mock_approximator,
+            estimator=mock_estimator,
             num_null_samples=num_null_samples,
             comparison_fn=bf.metrics.functional.maximum_mean_discrepancy,
         )
+
+
+def test_mahalanobis_distance_matches_scipy():
+    """Test mahalanobis_distance against scipy."""
+    reference_samples = np.random.normal(size=(200, 3)) @ np.random.normal(size=(3, 3))
+    observed_samples = np.random.normal(size=(10, 3))
+
+    distance = bf.diagnostics.metrics.mahalanobis_distance(observed_samples, reference_samples)
+
+    inverse_covariance = np.linalg.inv(np.cov(reference_samples, rowvar=False))
+    expected = [mahalanobis(x, reference_samples.mean(axis=0), inverse_covariance) for x in observed_samples]
+
+    assert distance.shape == ()
+    np.testing.assert_allclose(distance, np.mean(expected), rtol=1e-6)
+
+
+def test_mahalanobis_distance_flattens_trailing_dims():
+    """Test that mahalanobis_distance flattens trailing dimensions."""
+    observed_samples = np.random.normal(size=(10, 2, 3))
+    reference_samples = np.random.normal(size=(100, 2, 3))
+
+    distance = bf.diagnostics.metrics.mahalanobis_distance(observed_samples, reference_samples)
+    expected = bf.diagnostics.metrics.mahalanobis_distance(
+        observed_samples.reshape(10, 6), reference_samples.reshape(100, 6)
+    )
+
+    np.testing.assert_allclose(distance, expected)
+
+
+def test_mahalanobis_distance_collinear_dimensions():
+    """Test that mahalanobis_distance ignores collinear and constant dimensions."""
+    reference_samples = np.random.normal(size=(100, 2))
+    observed_samples = np.random.normal(size=(10, 2))
+
+    def extend(x):
+        return np.concatenate([x, x[:, :1], np.ones((len(x), 1))], axis=-1)
+
+    distance = bf.diagnostics.metrics.mahalanobis_distance(observed_samples, reference_samples)
+    extended = bf.diagnostics.metrics.mahalanobis_distance(extend(observed_samples), extend(reference_samples))
+
+    np.testing.assert_allclose(extended, distance, rtol=1e-6)
+
+
+def test_mahalanobis_distance_mismatched_shapes():
+    """Test that mahalanobis_distance raises on mismatched shapes."""
+    with pytest.raises(ValueError):
+        bf.diagnostics.metrics.mahalanobis_distance(np.random.rand(10, 4), np.random.rand(100, 5))
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_mahalanobis_bootstrap_comparison_false_positive_rate():
+    """Test that bootstrap_comparison with mahalanobis_distance rejects about alpha of in-distribution data sets."""
+    reference_samples = np.random.normal(size=(1000, 4))
+
+    rejections = []
+    for _ in range(100):
+        distance_observed, distance_null = bf.diagnostics.metrics.bootstrap_comparison(
+            np.random.normal(size=(1, 4)), reference_samples, bf.diagnostics.metrics.mahalanobis_distance
+        )
+        rejections.append(distance_observed > np.quantile(distance_null, 0.9))
+
+    np.testing.assert_allclose(np.mean(rejections), 0.1, atol=0.06)
+
+
+def test_mahalanobis_summary_space_comparison_detects_shift(summary_network, adapter):
+    """Test that summary_space_comparison with mahalanobis_distance detects shifted data."""
+    observed_data = dict(observables=np.random.normal(loc=5.0, size=(10, 5)))
+    reference_data = dict(observables=np.random.normal(size=(100, 5)))
+
+    estimator = bf.estimators.BasicEstimator(adapter=adapter, inference_network=None, summary_network=summary_network)
+
+    distance_observed, distance_null = bf.diagnostics.metrics.summary_space_comparison(
+        observed_data=observed_data,
+        reference_data=reference_data,
+        estimator=estimator,
+        comparison_fn=bf.diagnostics.metrics.mahalanobis_distance,
+    )
+
+    assert distance_observed.shape == ()
+    assert distance_observed > np.max(distance_null)

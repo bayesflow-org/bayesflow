@@ -71,8 +71,9 @@ def _error_ratio(
 ) -> ArrayLike:
     """Normalize a local error estimate by a per-component tolerance.
 
-    The error of an entry is reduced with a root-mean-square norm, which keeps the criterion independent of
-    the number of components.
+    Each entry is reduced with a root-mean-square norm over all its elements, batch included. Averaging
+    over the batch keeps a few samples with near-zero components, whose tolerance is close to ``atol``,
+    from setting the step size for the whole batch.
 
     Parameters
     ----------
@@ -95,7 +96,7 @@ def _error_ratio(
     ratio = None
     for key, err in err_state.items():
         scale = atol + rtol * keras.ops.maximum(keras.ops.abs(state[key]), keras.ops.abs(new_state[key]))
-        key_ratio = keras.ops.max(keras.ops.sqrt(keras.ops.mean(keras.ops.square(err / scale), axis=-1)))
+        key_ratio = keras.ops.sqrt(keras.ops.mean(keras.ops.square(err / scale)))
         ratio = key_ratio if ratio is None else keras.ops.maximum(ratio, key_ratio)
 
     return ratio
@@ -508,7 +509,7 @@ def _compile_loop_integrator(func: Callable) -> Callable:
     iteration per solver step. Tracing the whole integration once removes the per-step
     Python and GradientTape overhead.
     """
-    if keras.backend.backend() != "tensorflow":
+    if keras.config.backend() != "tensorflow":
         return func
 
     import tensorflow as tf
@@ -1003,6 +1004,16 @@ def shark_step(
     return new_state, t + h, h
 
 
+def _apply_state_projection(
+    state: StateDict,
+    state_projection_fn: Optional[Callable],
+) -> StateDict:
+    """Apply an optional invariant-preserving projection to an integrator state."""
+    if state_projection_fn is None:
+        return state
+    return state_projection_fn(state)
+
+
 def _apply_corrector(
     new_state: StateDict,
     new_time: ArrayLike,
@@ -1013,6 +1024,8 @@ def _apply_corrector(
     seed: keras.random.SeedGenerator,
     step_size_factor: ArrayLike = 0.01,
     noise_schedule=None,
+    state_projection_fn: Optional[Callable] = None,
+    state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
     """Helper function to apply corrector steps [1].
 
@@ -1024,8 +1037,10 @@ def _apply_corrector(
             _z_corr = generate_noise(new_state, seed=seed)
         else:
             _z_corr = {k: val[i, j] for k, val in corrector_noise_history.items()}
+        score = _apply_state_projection(score, state_update_projection_fn)
+        _z_corr = _apply_state_projection(_z_corr, state_update_projection_fn)
 
-        log_snr_t = noise_schedule.get_log_snr(t=new_time, training=False)
+        log_snr_t = noise_schedule.log_snr(t=new_time, training=False)
         alpha_t, _ = noise_schedule.get_alpha_sigma(log_snr_t=log_snr_t)
 
         for k in new_state.keys():
@@ -1040,6 +1055,7 @@ def _apply_corrector(
 
                 # Annealed Langevin Dynamics update
                 new_state[k] = new_state[k] + e * score[k] + keras.ops.sqrt(2.0 * e) * _z_corr[k]
+        new_state = _apply_state_projection(new_state, state_projection_fn)
     return new_state
 
 
@@ -1059,6 +1075,8 @@ def integrate_stochastic_fixed(
     seed: keras.random.SeedGenerator,
     corrector_steps: int = 0,
     noise_schedule=None,
+    state_projection_fn: Optional[Callable] = None,
+    state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
     """
     Performs fixed-step SDE integration.
@@ -1082,12 +1100,14 @@ def integrate_stochastic_fixed(
             _noise_i = generate_noise(_current_state, seed=seed)
         else:
             _noise_i = {k: val[_i] for k, val in z_history.items()}
+        _noise_i = _apply_state_projection(_noise_i, state_update_projection_fn)
         _noise_extra_i = None
         if z_extra_history is not None:
             if len(z_extra_history) == 0:
                 _noise_extra_i = generate_noise(_current_state, seed=seed)
             else:
-                _noise_extra_i = {k: val[_i] for k, val in z_history.items()}
+                _noise_extra_i = {k: val[_i] for k, val in z_extra_history.items()}
+            _noise_extra_i = _apply_state_projection(_noise_extra_i, state_update_projection_fn)
 
         step_fn_additional_args = dict(
             noise_aux=_noise_extra_i,
@@ -1102,6 +1122,7 @@ def integrate_stochastic_fixed(
             noise=_noise_i,
             **filter_kwargs(step_fn_additional_args, step_fn),
         )
+        new_state = _apply_state_projection(new_state, state_projection_fn)
 
         if corrector_steps > 0:
             new_state = _apply_corrector(
@@ -1114,6 +1135,8 @@ def integrate_stochastic_fixed(
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
+                state_projection_fn=state_projection_fn,
+                state_update_projection_fn=state_update_projection_fn,
             )
         return _i + 1, new_state, new_time, initial_step
 
@@ -1146,12 +1169,14 @@ def integrate_stochastic_adaptive(
     corrector_noise_history: StateDict | None,
     corrector_steps: int = 0,
     noise_schedule=None,
+    state_projection_fn: Optional[Callable] = None,
+    state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
     """
     Performs adaptive-step SDE integration.
     """
     initial_loop_state = (keras.ops.zeros((), dtype="int32"), state, start_time, initial_step, state)
-    seed_body = None if keras.backend.backend() == "jax" else seed
+    seed_body = None if keras.config.backend() == "jax" else seed
 
     def cond(i, current_state, current_time, current_step, last_state):
         time_remaining = keras.ops.sign(stop_time - start_time) * (stop_time - (current_time + current_step))
@@ -1171,13 +1196,15 @@ def integrate_stochastic_adaptive(
             _noise_i = generate_noise(_current_state, seed=seed_body)
         else:
             _noise_i = {k: val[_i] for k, val in z_history.items()}
+        _noise_i = _apply_state_projection(_noise_i, state_update_projection_fn)
 
         _noise_extra_i = None
         if z_extra_history is not None:
             if len(z_extra_history) == 0:
                 _noise_extra_i = generate_noise(_current_state, seed=seed_body)
             else:
-                _noise_extra_i = {k: val[_i] for k, val in z_history.items()}
+                _noise_extra_i = {k: val[_i] for k, val in z_extra_history.items()}
+            _noise_extra_i = _apply_state_projection(_noise_extra_i, state_update_projection_fn)
 
         step_fn_additional_args = dict(
             last_state=_last_state,
@@ -1193,6 +1220,8 @@ def integrate_stochastic_adaptive(
             use_adaptive_step_size=True,
             **filter_kwargs(step_fn_additional_args, step_fn),
         )
+        new_state = _apply_state_projection(new_state, state_projection_fn)
+        _new_current_state = _apply_state_projection(_new_current_state, state_projection_fn)
 
         if corrector_steps > 0:
             new_state = _apply_corrector(
@@ -1205,6 +1234,8 @@ def integrate_stochastic_adaptive(
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed_body,
+                state_projection_fn=state_projection_fn,
+                state_update_projection_fn=state_update_projection_fn,
             )
 
         return _i + 1, new_state, new_time, new_step, _new_current_state
@@ -1222,9 +1253,11 @@ def integrate_stochastic_adaptive(
 
     def take_final_step():
         noise_final = generate_noise(final_state, seed=seed)
+        noise_final = _apply_state_projection(noise_final, state_update_projection_fn)
         noise_extra_final = None
         if z_extra_history is not None and len(z_extra_history) > 0:
             noise_extra_final = generate_noise(final_state, seed=seed)
+            noise_extra_final = _apply_state_projection(noise_extra_final, state_update_projection_fn)
 
         step_fn_additional_args_final = dict(
             noise_aux=noise_extra_final,
@@ -1240,6 +1273,7 @@ def integrate_stochastic_adaptive(
             use_adaptive_step_size=False,
             **filter_kwargs(step_fn_additional_args_final, step_fn),
         )
+        stepped_state = _apply_state_projection(stepped_state, state_projection_fn)
         return stepped_state, final_counter + 1
 
     take_final = _as_concrete_bool(keras.ops.all(time_remaining > 0))
@@ -1269,6 +1303,8 @@ def integrate_langevin(
     corrector_noise_history: StateDict | None,
     step_size_factor: ArrayLike = 0.01,
     corrector_steps: int = 0,
+    state_projection_fn: Optional[Callable] = None,
+    state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
     """
     Annealed Langevin dynamics using the given score_fn and noise_schedule [1].
@@ -1298,9 +1334,10 @@ def integrate_langevin(
     def body(_i, _loop_state, _loop_time):
         # score at current time
         score = score_fn(_loop_time, **filter_kwargs(_loop_state, score_fn))
+        score = _apply_state_projection(score, state_update_projection_fn)
 
         # noise schedule
-        log_snr_t = noise_schedule.get_log_snr(t=_loop_time, training=False)
+        log_snr_t = noise_schedule.log_snr(t=_loop_time, training=False)
         _, sigma_t = noise_schedule.get_alpha_sigma(log_snr_t=log_snr_t)
 
         new_state: StateDict = {}
@@ -1308,6 +1345,7 @@ def integrate_langevin(
             z_history_i = generate_noise(_loop_state, seed=seed)
         else:
             z_history_i = {k: val[_i] for k, val in z_history.items()}
+        z_history_i = _apply_state_projection(z_history_i, state_update_projection_fn)
         for k in _loop_state.keys():
             s_k = score.get(k, None)
             if s_k is None:
@@ -1316,6 +1354,7 @@ def integrate_langevin(
 
             e = effective_factor * sigma_t**2
             new_state[k] = _loop_state[k] + e * s_k + keras.ops.sqrt(2.0 * e) * z_history_i[k]
+        new_state = _apply_state_projection(new_state, state_projection_fn)
 
         new_time = _loop_time + dt
 
@@ -1330,6 +1369,8 @@ def integrate_langevin(
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
+                state_projection_fn=state_projection_fn,
+                state_update_projection_fn=state_update_projection_fn,
             )
 
         return _i + 1, new_state, new_time
@@ -1348,12 +1389,12 @@ def integrate_langevin(
 def _glass_alpha_sigma(noise_schedule, t: Tensor) -> Tuple[Tensor, Tensor]:
     """Return (alpha_t, sigma_t) for the given schedule at time t.
 
-    Accepts either the string ``"flow_matching"`` (alpha_t = t, sigma_t = 1 - t)
+    Accepts either the string ``"flow_matching"`` (alpha_t = 1 - t, sigma_t = t)
     or any ``NoiseSchedule`` instance.
     """
     if noise_schedule == "flow_matching":
-        return t, 1.0 - t
-    log_snr = noise_schedule.get_log_snr(t, training=False)
+        return 1.0 - t, t
+    log_snr = noise_schedule.log_snr(t, training=False)
     return noise_schedule.get_alpha_sigma(log_snr)
 
 
@@ -1364,11 +1405,11 @@ def _glass_g_inv(noise_schedule, v: Tensor) -> Tensor:
     For implemented diffusion noise schedule g(t) = exp(-lambda_t).
     """
     if noise_schedule == "flow_matching":
-        t_star = 1.0 / (1.0 + keras.ops.sqrt(v))
+        t_star = keras.ops.sqrt(v) / (1.0 + keras.ops.sqrt(v))
     else:
         # g(t) = exp(-lamda_t)
         log_snr_star = -keras.ops.log(v)
-        t_star = noise_schedule.get_t_from_log_snr(log_snr_star, training=False)
+        t_star = noise_schedule.time_from_log_snr(log_snr_star, training=False)
     return t_star
 
 
@@ -1379,7 +1420,7 @@ def _glass_alpha_sigma_dot(noise_schedule, t: Tensor) -> Tuple[Tensor, Tensor]:
     plus the variance-preserving / variance-exploding parameterizations of (alpha, sigma)
     in terms of lambda.
 
-    Flow matching:        alpha_t = t,  sigma_t = 1 - t   (closed form)
+    Flow matching:        alpha_t = 1 - t,  sigma_t = t   (closed form)
     Variance preserving:  alpha_dot = -0.5 * alpha * beta
                           sigma_dot =  0.5 * alpha^2 * beta / sigma
     Variance exploding:   alpha_dot = 0
@@ -1387,9 +1428,9 @@ def _glass_alpha_sigma_dot(noise_schedule, t: Tensor) -> Tuple[Tensor, Tensor]:
     """
     if noise_schedule == "flow_matching":
         ones = keras.ops.ones_like(t)
-        return ones, -ones
+        return -ones, ones
 
-    log_snr = noise_schedule.get_log_snr(t, training=False)
+    log_snr = noise_schedule.log_snr(t, training=False)
     alpha, sigma = noise_schedule.get_alpha_sigma(log_snr)
     beta = noise_schedule.derivative_log_snr(log_snr, training=False)
 
@@ -1455,6 +1496,7 @@ def glass_step(
     sigma_bar,
     gamma_bar,
     sigma_bar_0: float,
+    state_projection_fn: Optional[Callable] = None,
 ) -> Tuple[StateDict, ArrayLike]:
     """
     Single Euler step of the GLASS inner ODE at inner time s in [0, 1).
@@ -1485,6 +1527,7 @@ def glass_step(
     denom = dot_alpha_t_star * sigma_t_star - alpha_t_star * dot_sigma_t_star
 
     z_in = {key: alpha_t_star * suf_stat for key, suf_stat in suf_stats.items()}
+    z_in = _apply_state_projection(z_in, state_projection_fn)
     fn_out = fn(t_star, **filter_kwargs(z_in, fn))
     missing_keys = set(state) - set(fn_out)
     if missing_keys:
@@ -1511,6 +1554,8 @@ def integrate_glass(
     inner_steps: int = 1,
     rho: float = 0.4,
     sigma_bar_0: float = 1.0,
+    state_projection_fn: Optional[Callable] = None,
+    state_update_projection_fn: Optional[Callable] = None,
     **kwargs,
 ) -> StateDict:
     """
@@ -1537,7 +1582,6 @@ def integrate_glass(
     noise_schedule : "flow_matching" or NoiseSchedule, optional
         Outer noise schedule.  Pass "flow_matching" for flow matching; pass the model's
         ".noise_schedule" attribute for diffusion models.
-        Note that flow matching and diffusion models operate in different time directions.
     seed : int, SeedGenerator, or None
         Seed for the stochastic inner initialization.
     inner_steps : int
@@ -1565,6 +1609,7 @@ def integrate_glass(
         raise ValueError(f"sigma_bar_0 must be > 0, got {sigma_bar_0}.")
 
     x_t = {key: keras.ops.convert_to_tensor(value) for key, value in state.items()}
+    x_t = _apply_state_projection(x_t, state_projection_fn)
     dtype = keras.ops.dtype(next(iter(x_t.values())))
     t_val = keras.ops.cast(start_time, dtype)
     t_prime_val = keras.ops.cast(stop_time, dtype)
@@ -1597,9 +1642,12 @@ def integrate_glass(
         alpha_bar_i = alpha_next - gamma_bar_i * alpha_curr
         sigma_bar_i = keras.ops.sqrt(sigma_next**2 * (1.0 - rho_val**2))
 
+        noise_i = {key: value[i] for key, value in noise_per_step.items()}
+        noise_i = _apply_state_projection(noise_i, state_update_projection_fn)
         inner_state_i = {
-            key: gamma_bar_i * current_state[key] + sigma_bar_0_val * noise_per_step[key][i] for key in current_state
+            key: gamma_bar_i * current_state[key] + sigma_bar_0_val * noise_i[key] for key in current_state
         }
+        inner_state_i = _apply_state_projection(inner_state_i, state_projection_fn)
 
         def inner_body(_j, _inner_loop_state):
             _state, _time = _inner_loop_state
@@ -1616,7 +1664,9 @@ def integrate_glass(
                 sigma_bar=sigma_bar_i,
                 gamma_bar=gamma_bar_i,
                 sigma_bar_0=sigma_bar_0_val,
+                state_projection_fn=state_projection_fn,
             )
+            _state = _apply_state_projection(_state, state_projection_fn)
             return _state, _time
 
         inner_state_i, _ = keras.ops.fori_loop(0, inner_steps, inner_body, (inner_state_i, keras.ops.cast(0.0, dtype)))
@@ -1640,6 +1690,8 @@ def integrate_stochastic(
     corrector_steps: int = 0,
     noise_schedule=None,
     step_size_factor: ArrayLike = 0.01,
+    state_projection_fn: Optional[Callable] = None,
+    state_update_projection_fn: Optional[Callable] = None,
     **kwargs,
 ) -> StateDict:
     """
@@ -1687,6 +1739,13 @@ def integrate_stochastic(
         Required if ``corrector_steps > 0``.
     step_size_factor : array-like, optional
         Scaling factor applied to the corrector step size. Default is ``0.01``.
+    state_projection_fn : Callable, optional
+        Function mapping a state dictionary to a projected state dictionary.
+        It is applied after every stochastic predictor and corrector update,
+        including GLASS inner steps, to preserve hard state invariants.
+    state_update_projection_fn : Callable, optional
+        Function mapping noise, score, or tangent state dictionaries to their
+        admissible components before stochastic norms and updates are computed.
     **kwargs
         Additional keyword arguments passed to the underlying step function.
 
@@ -1715,6 +1774,8 @@ def integrate_stochastic(
                 steps=steps,
                 noise_schedule=noise_schedule or "flow_matching",
                 seed=seed,
+                state_projection_fn=state_projection_fn,
+                state_update_projection_fn=state_update_projection_fn,
                 **kwargs,
             )
 
@@ -1744,7 +1805,7 @@ def integrate_stochastic(
     if corrector_steps > 0:
         if score_fn is None or noise_schedule is None:
             raise ValueError("Please provide both score_fn and noise_schedule when using corrector_steps > 0.")
-        if keras.backend.backend() == "jax":
+        if keras.config.backend() == "jax":
             corrector_noise_history = {}
             for key, val in state.items():
                 shape = keras.ops.shape(val)
@@ -1770,7 +1831,7 @@ def integrate_stochastic(
                 raise ValueError("Langevin sampling does not support adaptive steps.")
 
             z_history = None
-            if keras.backend.backend() == "jax":
+            if keras.config.backend() == "jax":
                 warning(f"JAX backend needs to preallocate random samples for 'max_steps={loop_steps}'.")
                 z_history = {}
                 for key, val in state.items():
@@ -1790,6 +1851,8 @@ def integrate_stochastic(
                     corrector_steps=corrector_steps,
                     corrector_noise_history=corrector_noise_history,
                     seed=seed,
+                    state_projection_fn=state_projection_fn,
+                    state_update_projection_fn=state_update_projection_fn,
                 )
 
             result = _compile_loop_integrator(run_langevin)()
@@ -1806,7 +1869,7 @@ def integrate_stochastic(
     # Pre-generate standard normals for the predictor step (up to max_steps)
     z_history = None
     z_extra_history = None if method not in ["sea", "shark"] else {}
-    if keras.backend.backend() == "jax":
+    if keras.config.backend() == "jax":
         warning(f"JAX backend needs to preallocate random samples for 'max_steps={loop_steps}'.")
         z_history = {}
         for key, val in state.items():
@@ -1834,6 +1897,8 @@ def integrate_stochastic(
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
+                state_projection_fn=state_projection_fn,
+                state_update_projection_fn=state_update_projection_fn,
             )
         else:
             return integrate_stochastic_fixed(
@@ -1852,6 +1917,8 @@ def integrate_stochastic(
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
+                state_projection_fn=state_projection_fn,
+                state_update_projection_fn=state_update_projection_fn,
             )
 
     result = _compile_loop_integrator(run)()

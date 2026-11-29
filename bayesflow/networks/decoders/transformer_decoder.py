@@ -12,7 +12,7 @@ class TransformerDecoder(keras.Layer):
     """Causal transformer decoder for autoregressive target sequences.
 
     Alternates causal self-attention over shifted targets with unrestricted
-    cross-attention over encoded summaries. In ``AutoregressiveApproximator``,
+    cross-attention over encoded summaries. In ``AutoregressiveEstimator``,
     it creates one condition per target time step for teacher forcing and cached
     autoregressive sampling.
 
@@ -27,7 +27,8 @@ class TransformerDecoder(keras.Layer):
     num_heads : int, optional
         Number of attention heads in each layer, by default 4.
     dropout : float, optional
-        Dropout rate applied inside attention sublayers, by default 0.05.
+        Dropout rate applied to projected attention outputs and inside FFN sublayers,
+        by default 0.05.
     expansion_factor : float, optional
         FFN intermediate width multiplier, by default 4.0.
     glu_variant : str, optional

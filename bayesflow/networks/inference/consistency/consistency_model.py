@@ -364,6 +364,8 @@ class ConsistencyModel(InferenceNetwork):
         training: bool,
         subnet_kwargs: dict,
     ) -> Tensor:
+        t = expand_right_as(ops.convert_to_tensor(t, dtype=ops.dtype(x)), x)
+        t = ops.broadcast_to(t, ops.shape(x)[:-1] + (1,))
         subnet_out = self.subnet((x, t / self.max_time, conditions), training=training, **subnet_kwargs)
 
         f = self.output_projector(subnet_out)

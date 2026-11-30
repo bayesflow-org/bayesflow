@@ -238,6 +238,7 @@ class AutoregressiveSampler(Sampler):
         encoder_mask: Tensor | None = None,
         target_mask: Tensor | None = None,
         target_attention_mask: Tensor | None = None,
+        eos_head: keras.Layer | None = None,
         seed: keras.random.SeedGenerator | int | None = None,
         **kwargs,
     ):
@@ -255,6 +256,10 @@ class AutoregressiveSampler(Sampler):
                 f"for the sequence length, but got {sample_shape}."
             )
         num_steps = sample_shape[0]
+        if num_steps < 1:
+            raise ValueError("Autoregressive sampling requires a positive sequence horizon.")
+        if eos_head is not None and target_mask is not None:
+            raise ValueError("Do not supply inference_mask for EOS sampling; lengths are generated independently.")
 
         if batched_keys is None:
             condition_structural_rank = 0 if conditions is None else len(self.infer_sample_shape(conditions, "infer"))
@@ -288,6 +293,9 @@ class AutoregressiveSampler(Sampler):
         decode_kwargs = {key: value for key, value in decode_kwargs.items() if value is not None}
         previous_target = None
         generated = []
+        if eos_head is not None:
+            generated_mask = []
+            active = keras.ops.ones((keras.ops.shape(encoder_outputs)[0],), dtype="bool")
 
         for step in range(num_steps):
             step_conditions, cache = decoder_network.decode_step(
@@ -319,13 +327,29 @@ class AutoregressiveSampler(Sampler):
                 **step_kwargs,
             )
 
-            if target_mask is not None:
-                current_target = current_target * keras.ops.cast(
-                    target_mask[:, step : step + 1],
-                    current_target.dtype,
-                )
+            if eos_head is not None:
+                stop_probability = keras.ops.sigmoid(eos_head(step_conditions))[:, 0]
+                stop = keras.random.uniform(keras.ops.shape(stop_probability), seed=seed) < stop_probability
+                active = keras.ops.logical_and(active, keras.ops.logical_not(stop))
+                current_target = MaskHandler.maybe_apply(current_target, active[:, None])
+                generated_mask.append(active)
+            elif target_mask is not None:
+                current_target = MaskHandler.maybe_apply(current_target, target_mask[:, step : step + 1])
 
             generated.append(current_target)
             previous_target = current_target
 
-        return self.unflatten_samples(keras.ops.stack(generated, axis=1), num_samples)
+        values = keras.ops.stack(generated, axis=1)
+        if eos_head is None:
+            return self.unflatten_samples(values, num_samples)
+
+        mask = keras.ops.stack(generated_mask, axis=1)
+        return self.unflatten_samples(
+            {
+                "values": values,
+                "_mask": mask,
+                "_lengths": keras.ops.sum(keras.ops.cast(mask, "int32"), axis=1),
+                "_truncated": active,
+            },
+            num_samples,
+        )

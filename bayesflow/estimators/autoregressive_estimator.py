@@ -9,7 +9,7 @@ from bayesflow.networks import InferenceNetwork, TimeSeriesTransformer
 from bayesflow.networks.decoders import RecurrentDecoder, TransformerDecoder
 from bayesflow.masking import MaskHandler, MaskName
 from bayesflow.types import Tensor
-from bayesflow.utils import split_arrays
+from bayesflow.utils import split_samples
 from bayesflow.utils.keras_utils import resolve_seed
 from bayesflow.utils.serialization import serialize, serializable
 
@@ -34,6 +34,10 @@ class AutoregressiveEstimator(BasicEstimator):
         Network used to estimate the conditional target distribution.
     adapter : Adapter or None, optional
         Adapter used to transform input data.
+        When densities use an ``inference_mask``, parameter transforms must act
+        independently on each sequence position so padded Jacobians can be excluded.
+        Adapter Jacobians are not feature-mask-aware, so partial fixed-target
+        densities require transforms needing no featurewise Jacobian correction.
     encoder_network : keras.Layer or None, optional
         Network used to encode the complete conditions sequence. If `None`, a
         `TimeSeriesTransformer` with `return_sequences=True` is used.
@@ -45,24 +49,10 @@ class AutoregressiveEstimator(BasicEstimator):
     standardize : str, sequence of str, or None, optional
         Variables to standardize. Defaults to `"inference_variables"`.
     eos_value : float, sequence of float, or None, optional
-        Enable learned end-of-sequence decisions with a reserved packet value.
-        In adapted `inference_variables` (before dynamic standardization), an
-        entire packet row matching this scalar or vector denotes EOS. A scalar
-        broadcasts across features; a vector can be e.g. `[-999, 0, 0]`.
-        NaN markers are supported. An explicit boolean `inference_mask` takes
-        precedence: true rows are packets, the first false row is EOS, and the
-        remaining false rows are padding. Masks must be contiguous prefixes and
-        training/evaluation sequences need a terminal slot. If an adapter
-        transforms parameters, supply the mask before those transforms or
-        specify the sentinel in the adapter's output space. EOS densities
-        require a shared packetwise parameter bijection. The default is None,
-        preserving fixed-length behavior.
-
-        In EOS mode decoder positions are packet indices, not observation times.
-        Decoders with `include_condition=True` require one encoded condition per
-        target position. Repeat global conditions across the maximum horizon, or
-        explicitly use `TransformerDecoder(include_condition=False)` for
-        independent observation and packet lengths.
+        Lets the estimator learn when to stop generating packets. Pad each
+        adapted `inference_variables` sequence with at least one marker row.
+        For example, with `eos_value=-999`, `[[1, 2], [-999, -999]]` ends after
+        one packet. If you pass `inference_mask`, its first `False` marks the end.
     **kwargs
         Additional keyword arguments passed to `BasicEstimator`.
     """
@@ -94,29 +84,6 @@ class AutoregressiveEstimator(BasicEstimator):
         self.condition_builder = AutoregressiveConditionBuilder()
         self.sampler = AutoregressiveSampler()
 
-    def _prepare_step_inference_kwargs(self, kwargs: Mapping, adapted: Mapping | None = None) -> dict:
-        """Prepare kwargs for the inference network behind the AR decoder.
-
-        The adapted ``inference_mask`` and ``inference_attention_mask`` describe
-        the target sequence and belong to the decoder. Canonical ``mask`` and
-        ``attention_mask`` values supplied directly by the caller, however,
-        describe the inference subnet and are forwarded unchanged. Semantic
-        masks are discovered in adapted data and can be overridden explicitly.
-        """
-        adapted = adapted or {}
-        kwargs = dict(kwargs)
-        semantic = self.mask_handler.collect_semantic_masks(adapted, kwargs)
-        semantic = self._standardize_fixed_target_value(semantic)
-        if semantic.get(MaskName.INFER_TARGET) is not None or self.mask_handler.missing_target_prob > 0.0:
-            raise NotImplementedError(
-                "AutoregressiveEstimator requires a feature-mask-aware decoder to marginalize targets. "
-                "Fixed-target conditioning is supported."
-            )
-        passthrough = self.mask_handler.without_semantic_kwargs(kwargs)
-        passthrough.pop(MaskName.INFERENCE_ATTENTION, None)
-        passthrough.pop(MaskName.INFERENCE, None)
-        return passthrough | semantic
-
     def build(self, data_shapes: Mapping[str, tuple]):
         self._build_standardization_layers(data_shapes)
 
@@ -132,12 +99,14 @@ class AutoregressiveEstimator(BasicEstimator):
         if not self.encoder_network.built:
             self.encoder_network.build(encoder_input_shape)
         encoder_output_shape = self.encoder_network.compute_output_shape(encoder_input_shape)
+
         if self.eos_head is not None:
             self._validate_decoder_horizon(inference_shape[1], encoder_output_shape[1])
 
         if not self.decoder_network.built:
             self.decoder_network.build(inference_shape, encoder_output_shape)
         decoder_output_shape = self.decoder_network.compute_output_shape(inference_shape, encoder_output_shape)
+
         if self.eos_head is not None and not self.eos_head.built:
             self.eos_head.build(decoder_output_shape)
 
@@ -157,12 +126,12 @@ class AutoregressiveEstimator(BasicEstimator):
         stage: str = "training",
         **kwargs,
     ) -> dict[str, Tensor]:
-        eos_mask, complete = None, None
-        if self.eos_head is not None:
-            inference_variables, inference_mask, eos_mask, complete = self._prepare_sequence(
-                inference_variables,
-                inference_mask,
-            )
+        inference_variables, inference_mask, eos_mask, complete = self.mask_handler.prepare_autoregressive_sequence(
+            inference_variables,
+            inference_mask,
+            eos_value=self.eos_value,
+        )
+
         inference_variables = self.standardizer.maybe_standardize(
             inference_variables,
             key="inference_variables",
@@ -185,10 +154,8 @@ class AutoregressiveEstimator(BasicEstimator):
             inference_mask=inference_mask,
         )
 
-        inference_kwargs = self._prepare_step_inference_kwargs(MaskHandler.collect_mask_kwargs(kwargs))
-        inference_weights = sample_weight
-        if self.eos_head is not None:
-            inference_weights = self._sequence_weights(inference_mask, sample_weight, inference_variables.dtype)
+        inference_kwargs = self._prepare_step_inference_kwargs(kwargs, stage=stage)
+        inference_weights = self._sequence_weights(inference_mask, sample_weight, inference_variables.dtype)
         inference_metrics = self.inference_network.compute_metrics(
             inference_variables,
             conditions=conditions,
@@ -200,7 +167,10 @@ class AutoregressiveEstimator(BasicEstimator):
         loss = inference_metrics.pop("loss")
         eos_metrics = {}
         if self.eos_head is not None:
-            eos_nll = -self._eos_step_log_prob(conditions, inference_mask)
+            eos_nll = self.mask_handler.maybe_apply(
+                -self._eos_step_log_prob(conditions, inference_mask),
+                eos_mask,
+            )
             eos_weights = self._sequence_weights(eos_mask, sample_weight, eos_nll.dtype)
             eos_loss = keras.ops.mean(keras.ops.sum(eos_nll * eos_weights, axis=1))
             # Inference networks average over the rectangular batch/step axes.
@@ -231,13 +201,12 @@ class AutoregressiveEstimator(BasicEstimator):
     ) -> dict[str, np.ndarray | Tensor]:
         """Sample packets in parallel across draws, sequentially across positions.
 
-        In EOS mode supply either `sample_shape` or `max_horizon`: a positive
-        cap on decoding positions, not a known packet count. `max_horizon` also
-        caps an explicit `sample_shape` when both are supplied. Without EOS,
-        the default `sample_shape="infer"` infers length from encoder memory.
-        EOS samples include `_lengths`, `_mask`, and `_truncated` metadata.
+        For learned lengths, pass the conditions and a positive `max_horizon`
+        or `sample_shape`. If you set both, `max_horizon` caps `sample_shape`.
+        EOS samples include `_lengths`, `_mask`, and `_truncated`.
 
-        Do not pass a known `inference_mask` when sampling learned lengths.
+        For fixed lengths, `sample_shape="infer"` uses the encoder sequence length.
+        Use `split=True` to get one entry per parameter feature.
         """
         if conditions is None:
             raise ValueError("Autoregressive sampling requires conditions.")
@@ -301,9 +270,9 @@ class AutoregressiveEstimator(BasicEstimator):
             samples,
         )
         if self.eos_head is not None:
-            samples = keras.ops.where(
-                metadata["_mask"][..., None],
+            samples = self.mask_handler.maybe_apply(
                 samples,
+                metadata["_mask"][..., None],
                 keras.ops.convert_to_tensor(self.eos_value, dtype=samples.dtype),
             )
         samples = keras.tree.map_structure(
@@ -315,25 +284,10 @@ class AutoregressiveEstimator(BasicEstimator):
             samples,
         )
 
-        if self.eos_head is None:
-            # Preserve dev's fixed-length return ordering exactly.
-            if return_summaries:
-                samples["_summaries"] = encoder_outputs
-            if to_numpy:
-                samples = keras.tree.map_structure(keras.ops.convert_to_numpy, samples)
-            if split:
-                samples = split_arrays(samples, axis=-1)
-            return samples
-
-        # EOS metadata and summaries are not parameter features and must bypass
-        # splitting. Keep tensors on-device when the caller requests tensors.
         if split:
-            if to_numpy:
-                samples = keras.tree.map_structure(keras.ops.convert_to_numpy, samples)
-                samples = split_arrays(samples, axis=-1)
-            else:
-                samples = self._split_tensor_samples(samples)
+            samples = split_samples(samples)
         samples.update(metadata)
+
         if return_summaries:
             samples["_summaries"] = encoder_outputs
         if to_numpy:
@@ -358,16 +312,19 @@ class AutoregressiveEstimator(BasicEstimator):
             adapter_log_det = {}
 
         sequence_kwargs = MaskHandler.collect_inference_masks(adapted, kwargs)
-        mask_kwargs = self.mask_handler.collect_semantic_masks(adapted, kwargs)
+        inference_kwargs = self._prepare_step_inference_kwargs(kwargs, adapted=adapted)
         inference_mask = sequence_kwargs.get(MaskName.MASK)
-        eos_mask, complete = None, None
         raw_variables = adapted.get("inference_variables")
-        if self.eos_head is not None:
-            raw_variables, inference_mask, eos_mask, complete = self._prepare_sequence(
-                raw_variables,
-                inference_mask,
-            )
-            sequence_kwargs[MaskName.MASK] = inference_mask
+        raw_variables, inference_mask, eos_mask, complete = self.mask_handler.prepare_autoregressive_sequence(
+            raw_variables,
+            inference_mask,
+            eos_value=self.eos_value,
+        )
+
+        masks = self.mask_handler.resolve(
+            inference_kwargs,
+            targets=raw_variables,
+        )
 
         inference_variables, standardizer_log_det = self.standardizer.maybe_standardize(
             raw_variables,
@@ -375,7 +332,7 @@ class AutoregressiveEstimator(BasicEstimator):
             stage="inference",
             log_det_jac=True,
             mask=inference_mask,
-            log_det_jac_mask=mask_kwargs.get(MaskName.FIXED_TARGET),
+            log_det_jac_mask=masks.fixed_target_mask,
         )
 
         conditions, _ = self.condition_builder.resolve(
@@ -390,10 +347,9 @@ class AutoregressiveEstimator(BasicEstimator):
             summary_attention_mask=adapted.get(MaskName.SUMMARY_ATTENTION),
             summary_mask=adapted.get(MaskName.SUMMARY),
             inference_attention_mask=sequence_kwargs.get(MaskName.ATTENTION_MASK),
-            inference_mask=sequence_kwargs.get(MaskName.MASK),
+            inference_mask=inference_mask,
         )
 
-        inference_kwargs = self._prepare_step_inference_kwargs(kwargs, adapted=adapted)
         inference_kwargs.pop("batch_size", None)
         step_log_prob = self.inference_network.log_prob(
             inference_variables,
@@ -401,96 +357,64 @@ class AutoregressiveEstimator(BasicEstimator):
             **inference_kwargs,
         )
         step_log_prob = step_log_prob + standardizer_log_det
-        adapter_log_det = keras.ops.cast(
-            adapter_log_det.get("inference_variables", 0.0),
-            step_log_prob.dtype,
-        )
-        if self.eos_head is not None and self.adapter.transforms:
-            # Compute adapter corrections one packet at a time so padding can
-            # be excluded from the joint sequence density.
-            packets = keras.ops.reshape(raw_variables, (-1, 1, keras.ops.shape(raw_variables)[-1]))
-            raw_packets = self.adapter({"inference_variables": packets}, inverse=True, strict=False)
-            _, packet_log_det = self.adapter(raw_packets, strict=False, log_det_jac=True, stage="inference")
-            if "inference_variables" in packet_log_det:
-                step_log_prob += keras.ops.reshape(
-                    packet_log_det["inference_variables"],
-                    keras.ops.shape(step_log_prob),
-                )
-
-        if inference_mask is not None:
-            step_log_prob = keras.ops.where(
-                inference_mask,
-                step_log_prob,
-                keras.ops.zeros_like(step_log_prob),
+        if inference_mask is None:
+            adapter_log_det = keras.ops.cast(
+                adapter_log_det.get("inference_variables", 0.0),
+                step_log_prob.dtype,
             )
+        else:
+            adapter_log_det = keras.ops.cast(0.0, step_log_prob.dtype)
+            packet_log_det = self._packetwise_adapter_log_det(raw_variables)
+            if packet_log_det is not None:
+                step_log_prob += packet_log_det
+
+        step_log_prob = self.mask_handler.maybe_apply(step_log_prob, inference_mask)
         log_prob = keras.ops.sum(step_log_prob, axis=-1) + adapter_log_det
 
         if self.eos_head is not None:
             eos_log_prob = self._eos_step_log_prob(conditions, inference_mask)
-            log_prob += keras.ops.sum(keras.ops.where(eos_mask, eos_log_prob, 0.0), axis=1)
+            log_prob += keras.ops.sum(self.mask_handler.maybe_apply(eos_log_prob, eos_mask), axis=1)
             log_prob = keras.ops.where(complete, log_prob, keras.ops.cast(float("-inf"), log_prob.dtype))
 
         if to_numpy:
             log_prob = keras.ops.convert_to_numpy(log_prob)
         return log_prob
 
-    def _prepare_sequence(self, inference_variables: Tensor, inference_mask: Tensor | None):
-        """Separate packet values, terminal decisions, and ignored padding."""
-        inference_variables = keras.ops.convert_to_tensor(inference_variables)
-        if len(inference_variables.shape) != 3:
-            raise ValueError("inference_variables must have shape (batch, sequence_length, packet_features).")
+    def _prepare_step_inference_kwargs(
+        self,
+        kwargs: Mapping,
+        adapted: Mapping | None = None,
+        stage: str = "inference",
+    ) -> dict:
+        """Prepare kwargs for the inference network behind the AR decoder.
 
-        if inference_mask is None and self.eos_head is not None:
-            marker = keras.ops.convert_to_tensor(self.eos_value, dtype=inference_variables.dtype)
-            matches = keras.ops.logical_or(
-                inference_variables == marker,
-                keras.ops.logical_and(keras.ops.isnan(inference_variables), keras.ops.isnan(marker)),
-            )
-            inference_mask = keras.ops.logical_not(keras.ops.all(matches, axis=-1))
+        The adapted ``inference_mask`` and ``inference_attention_mask`` describe
+        the target sequence and belong to the decoder. Canonical ``mask`` and
+        ``attention_mask`` values supplied directly by the caller, however,
+        describe the inference subnet and are forwarded unchanged. Semantic
+        masks are discovered in adapted data and can be overridden explicitly.
+        """
+        semantic = self.mask_handler.collect_semantic_masks(adapted or {}, kwargs)
+        if self.mask_handler.requests_missing_target_mask(semantic, stage=stage):
+            raise NotImplementedError("Target marginalization requires a feature-mask-aware decoder.")
+        semantic = self._standardize_fixed_target_value(semantic)
 
-        if inference_mask is None:
-            return inference_variables, None, None, None
-        inference_mask = keras.ops.cast(inference_mask, "bool")
-
-        if len(inference_mask.shape) != 2:
-            raise ValueError("inference_mask must have shape (batch, sequence_length).")
-
-        for actual, expected in zip(inference_mask.shape, inference_variables.shape[:-1], strict=True):
-            if actual is not None and expected is not None and actual != expected:
-                raise ValueError("inference_mask must match the batch and sequence dimensions of inference_variables.")
-
-        eos_mask, complete = None, None
-        if self.eos_head is not None:
-            prefix_mask = keras.ops.cumprod(keras.ops.cast(inference_mask, "int32"), axis=1) > 0
-            complete = keras.ops.logical_and(
-                keras.ops.all(inference_mask == prefix_mask, axis=1),
-                keras.ops.logical_not(prefix_mask[:, -1]),
-            )
-            inference_mask = prefix_mask
-            eos_mask = keras.ops.concatenate(
-                [keras.ops.ones_like(prefix_mask[:, :1]), prefix_mask[:, :-1]],
-                axis=1,
-            )
-
-        # Never feed an extreme sentinel or NaN padding into the continuous model.
-        inference_variables = keras.ops.where(
-            inference_mask[..., None],
-            inference_variables,
-            keras.ops.zeros_like(inference_variables),
-        )
-        return inference_variables, inference_mask, eos_mask, complete
+        passthrough = self.mask_handler.without_semantic_kwargs(kwargs)
+        passthrough.pop(MaskName.INFERENCE_ATTENTION, None)
+        passthrough.pop(MaskName.INFERENCE, None)
+        return passthrough | semantic
 
     @staticmethod
     def _sequence_weights(mask: Tensor | None, sample_weight: Tensor | None, dtype: str):
         if mask is None:
             return sample_weight
-        weights = keras.ops.cast(mask, dtype)
-        if sample_weight is not None:
-            sample_weight = keras.ops.cast(sample_weight, dtype)
-            if keras.ops.ndim(sample_weight) == 1:
-                sample_weight = sample_weight[:, None]
-            weights = weights * sample_weight
-        return weights
+        if sample_weight is None:
+            return keras.ops.cast(mask, dtype)
+
+        sample_weight = keras.ops.cast(sample_weight, dtype)
+        if keras.ops.ndim(sample_weight) == 1:
+            sample_weight = sample_weight[:, None]
+        return MaskHandler.maybe_apply(sample_weight, mask)
 
     def _eos_step_log_prob(self, conditions: Tensor, inference_mask: Tensor) -> Tensor:
         logits = self.eos_head(conditions)
@@ -499,19 +423,18 @@ class AutoregressiveEstimator(BasicEstimator):
         # Torch's MPS backend may squeeze the singleton output dimension.
         return -keras.ops.reshape(step_nll, keras.ops.shape(inference_mask))
 
-    @staticmethod
-    def _split_tensor_samples(samples: Mapping[str, Tensor]) -> dict[str, Tensor]:
-        """Split parameter features without moving backend tensors to NumPy."""
-        result = {}
-        for key, value in samples.items():
-            if len(value.shape) == 1:
-                result[key] = value
-            elif value.shape[-1] == 1:
-                result[key] = keras.ops.squeeze(value, axis=-1)
-            else:
-                for index, split in enumerate(keras.ops.split(value, value.shape[-1], axis=-1)):
-                    result[f"{key}_{index}"] = keras.ops.squeeze(split, axis=-1)
-        return result
+    def _packetwise_adapter_log_det(self, inference_variables: Tensor) -> Tensor | None:
+        """Compute one adapter Jacobian correction per sequence position."""
+        if not self.adapter.transforms:
+            return None
+
+        packet_shape = keras.ops.shape(inference_variables)[:-1]
+        packets = keras.ops.reshape(inference_variables, (-1, 1, keras.ops.shape(inference_variables)[-1]))
+        raw_packets = self.adapter({"inference_variables": packets}, inverse=True, strict=False)
+        _, log_det = self.adapter(raw_packets, strict=False, log_det_jac=True, stage="inference")
+        if "inference_variables" not in log_det:
+            return None
+        return keras.ops.reshape(log_det["inference_variables"], packet_shape)
 
     def _validate_decoder_horizon(self, horizon: int, memory_length: int, sampling: bool = False):
         aligned = isinstance(self.decoder_network, RecurrentDecoder) or getattr(

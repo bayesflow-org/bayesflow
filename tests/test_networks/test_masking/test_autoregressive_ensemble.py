@@ -30,6 +30,11 @@ class _RecordingSamplerNetwork:
         return keras.ops.zeros((*batch_shape, self.target_dim), dtype="float32")
 
 
+class _NonfiniteSamplerNetwork:
+    def sample(self, batch_shape, conditions=None, seed=None, **kwargs):
+        return keras.ops.full((*batch_shape, 2), float("inf"), dtype="float32")
+
+
 def _encoder_outputs(batch_size=3, num_steps=3):
     values = np.arange(batch_size * num_steps * 2, dtype=np.float32)
     return keras.ops.convert_to_tensor(values.reshape(batch_size, num_steps, 2))
@@ -60,6 +65,33 @@ def test_autoregressive_sampler_preserves_shared_vector_semantic_masks():
         for key, expected in shared.items():
             assert call[key].dtype == np.float32
             np.testing.assert_array_equal(call[key], expected)
+
+
+def test_autoregressive_sampler_safely_zeros_nonfinite_masked_steps():
+    target_mask = keras.ops.convert_to_tensor(
+        np.asarray(
+            [
+                [True, False, False],
+                [True, True, False],
+                [True, True, True],
+            ]
+        )
+    )
+
+    samples = AutoregressiveSampler().sample(
+        inference_network=_NonfiniteSamplerNetwork(),
+        decoder_network=_CacheDecoder(),
+        num_samples=2,
+        conditions=_encoder_outputs(),
+        batch_size=3,
+        seed=keras.random.SeedGenerator(104),
+        target_mask=target_mask,
+    )
+
+    samples = _numpy(samples)
+    expanded_mask = np.broadcast_to(_numpy(target_mask)[:, None, :, None], samples.shape)
+    assert np.all(np.isposinf(samples[expanded_mask]))
+    np.testing.assert_array_equal(samples[~expanded_mask], 0.0)
 
 
 def test_autoregressive_sampler_slices_shared_time_semantic_masks():
@@ -416,6 +448,7 @@ def test_autoregressive_estimator_keeps_sequence_and_subnet_masks_separate():
         mask=direct_mask,
         attention_mask=direct_attention,
         fixed_target_mask=fixed_target_mask,
+        custom_option="preserved",
     )
 
     np.testing.assert_array_equal(_numpy(decoder.received["target_mask"]), _numpy(sequence_mask))
@@ -429,6 +462,7 @@ def test_autoregressive_estimator_keeps_sequence_and_subnet_masks_separate():
         _numpy(inference_network.received["fixed_target_mask"]),
         _numpy(fixed_target_mask),
     )
+    assert inference_network.received["custom_option"] == "preserved"
 
 
 def test_autoregressive_estimator_rejects_missing_targets_without_decoder_feature_masks():
@@ -447,6 +481,28 @@ def test_autoregressive_estimator_rejects_missing_targets_without_decoder_featur
             summary_variables=summaries,
             infer_target_mask=keras.ops.ones_like(targets),
         )
+
+
+def test_autoregressive_estimator_only_rejects_random_missing_targets_during_training():
+    inference_network = _RecordingInferenceNetwork()
+    inference_network.mask_handler.fixed_target_prob = 0.5
+    inference_network.mask_handler.missing_target_prob = 0.5
+    estimator = AutoregressiveEstimator(
+        inference_network=inference_network,
+        encoder_network=_IdentityEncoder(),
+        decoder_network=_RecordingDecoder(),
+        standardize=None,
+    )
+    targets = keras.ops.ones((2, 3, 2), dtype="float32")
+    summaries = keras.ops.ones((2, 3, 2), dtype="float32")
+
+    estimator.compute_metrics(targets, summary_variables=summaries, stage="validation")
+
+    with pytest.raises(NotImplementedError, match="feature-mask-aware decoder"):
+        estimator.compute_metrics(targets, summary_variables=summaries, stage="training")
+
+    inference_network.mask_handler.fixed_target_prob = 0.0
+    estimator.compute_metrics(targets, summary_variables=summaries, stage="training")
 
 
 def test_autoregressive_sampling_gives_explicit_sequence_masks_precedence():

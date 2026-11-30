@@ -25,6 +25,7 @@ from .dict_utils import (
     layer_kwargs,
     model_kwargs,
     sequential_kwargs,
+    split_samples,
     split_tensors,
     split_arrays,
     squeeze_inner_estimates_dict,

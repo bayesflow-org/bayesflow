@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -279,6 +279,54 @@ class MaskHandler:
             return keras.ops.take(value, step, axis=time_axis)
         return value
 
+    @classmethod
+    def prepare_autoregressive_sequence(
+        cls,
+        targets: Tensor,
+        mask: Tensor | None,
+        *,
+        eos_value: float | Sequence[float] | None = None,
+    ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
+        """Zero padded packets and return the packet mask, EOS decision mask, and completeness flag."""
+        if mask is None and eos_value is not None:
+            marker = keras.ops.convert_to_tensor(eos_value, dtype=keras.ops.dtype(targets))
+            matches = keras.ops.logical_or(
+                keras.ops.equal(targets, marker),
+                keras.ops.logical_and(keras.ops.isnan(targets), keras.ops.isnan(marker)),
+            )
+            mask = keras.ops.logical_not(keras.ops.all(matches, axis=-1))
+
+        if mask is None:
+            return targets, None, None, None
+
+        mask = keras.ops.cast(mask, "bool")
+        if len(mask.shape) != 2:
+            raise ValueError("inference_mask must have shape (batch, sequence_length).")
+
+        eos_mask = complete = None
+        if eos_value is not None:
+            mask, eos_mask, complete = cls._eos_masks(mask)
+        return cls.maybe_apply(targets, mask[..., None]), mask, eos_mask, complete
+
+    @staticmethod
+    def _eos_masks(mask: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Build masks for packets and stop decisions, and flag complete sequences."""
+        prefix_mask = keras.ops.cumprod(keras.ops.cast(mask, "int32"), axis=1) > 0
+        eos_mask = keras.ops.concatenate([keras.ops.ones_like(prefix_mask[:, :1]), prefix_mask[:, :-1]], axis=1)
+        complete = keras.ops.logical_and(
+            keras.ops.all(mask == prefix_mask, axis=1),
+            keras.ops.any(keras.ops.logical_not(mask), axis=1),
+        )
+        return prefix_mask, eos_mask, complete
+
+    def requests_missing_target_mask(self, masks: Mapping[str, Any], *, stage: str = "inference") -> bool:
+        """Check whether the supplied masks or training policy request target marginalization."""
+        if masks.get(MaskName.INFER_TARGET) is not None:
+            return True
+
+        has_fixed_targets = masks.get(MaskName.FIXED_TARGET) is not None or self.fixed_target_prob > 0.0
+        return stage == "training" and self.missing_target_prob > 0.0 and has_fixed_targets
+
     def resolve(
         self,
         *sources: Mapping[str, Any],
@@ -349,21 +397,15 @@ class MaskHandler:
                 keras.ops.shape(targets),
             )
 
-        if (
-            infer_target_mask is None
-            and fixed_target_mask is not None
-            and training
-            and self.missing_target_prob > 0.0
-            and supported(MaskName.INFER_TARGET)
-        ):
-            infer_target_mask = keras.ops.maximum(
-                fixed_target_mask,
-                self.random_mask(targets, drop_prob=self.missing_target_prob),
-            )
-        elif infer_target_mask is not None:
+        if infer_target_mask is not None:
             infer_target_mask = keras.ops.broadcast_to(
                 keras.ops.cast(infer_target_mask, dtype),
                 keras.ops.shape(targets),
+            )
+        elif self.requests_missing_target_mask(provided, stage=stage) and supported(MaskName.INFER_TARGET):
+            infer_target_mask = keras.ops.maximum(
+                fixed_target_mask,
+                self.random_mask(targets, drop_prob=self.missing_target_prob),
             )
 
         if infer_target_mask is not None:

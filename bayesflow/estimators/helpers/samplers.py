@@ -331,13 +331,10 @@ class AutoregressiveSampler(Sampler):
                 stop_probability = keras.ops.sigmoid(eos_head(step_conditions))[:, 0]
                 stop = keras.random.uniform(keras.ops.shape(stop_probability), seed=seed) < stop_probability
                 active = keras.ops.logical_and(active, keras.ops.logical_not(stop))
-                current_target = keras.ops.where(active[:, None], current_target, keras.ops.zeros_like(current_target))
+                current_target = MaskHandler.maybe_apply(current_target, active[:, None])
                 generated_mask.append(active)
             elif target_mask is not None:
-                current_target = current_target * keras.ops.cast(
-                    target_mask[:, step : step + 1],
-                    current_target.dtype,
-                )
+                current_target = MaskHandler.maybe_apply(current_target, target_mask[:, step : step + 1])
 
             generated.append(current_target)
             previous_target = current_target

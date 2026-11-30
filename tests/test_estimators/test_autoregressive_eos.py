@@ -72,7 +72,9 @@ def test_joint_loss_equals_negative_log_prob(eos_estimator, eos_data, monkeypatc
 
 def test_only_first_eos_contributes(eos_estimator, eos_data):
     set_stop_logit(eos_estimator, 0.0)
-    values, mask, _, _ = eos_estimator._prepare_sequence(eos_data["inference_variables"], eos_data["inference_mask"])
+    values, mask, _, _ = eos_estimator.mask_handler.prepare_autoregressive_sequence(
+        eos_data["inference_variables"], eos_data["inference_mask"], eos_value=eos_estimator.eos_value
+    )
     conditions, _ = eos_estimator.condition_builder.resolve(
         standardizer=eos_estimator.standardizer,
         encoder_network=eos_estimator.encoder_network,
@@ -306,14 +308,9 @@ def test_nonlinear_adapter_jacobians_ignore_padding(eos_estimator, eos_data):
     np.testing.assert_allclose(eos_estimator.log_prob(data), expected, rtol=1e-5)
 
 
-def test_sample_metadata_bypasses_inverse_adapter(eos_estimator, eos_data, monkeypatch):
+def test_sample_metadata_bypasses_inverse_adapter(eos_estimator, eos_data):
     set_stop_logit(eos_estimator, 100.0)
     eos_estimator.adapter = Adapter().scale("inference_variables", by=2.0)
-
-    def fail_numpy_split(*args, **kwargs):
-        raise AssertionError("Tensor-valued sampling must not use the NumPy splitter.")
-
-    monkeypatch.setattr("bayesflow.estimators.autoregressive_estimator.split_arrays", fail_numpy_split)
     result = eos_estimator.sample(
         num_samples=2,
         sample_shape=4,

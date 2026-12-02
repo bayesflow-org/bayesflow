@@ -2,6 +2,7 @@ import numpy as np
 import keras
 import pytest
 
+from bayesflow.estimators.helpers import AutoregressiveConditionBuilder
 from bayesflow.networks import SpaceTimeTransformer
 
 from .conftest import check_serialize_deserialize
@@ -49,6 +50,12 @@ def _masking_input():
     shape = (BATCH, NUM_STEPS, 8, 8, 1)
     values = keras.ops.arange(np.prod(shape), dtype="float32")
     return keras.ops.reshape(values, shape) / np.prod(shape)
+
+
+def _with_times(frames, times):
+    times = keras.ops.convert_to_tensor(times, dtype=frames.dtype)
+    time_channel = keras.ops.broadcast_to(times[..., None, None, None], (*frames.shape[:-1], 1))
+    return keras.ops.concatenate([frames, time_channel], axis=-1)
 
 
 def _frame_mask():
@@ -103,6 +110,29 @@ def test_time_embedding_output_shape(time_embedding):
     assert keras.ops.shape(y) == (BATCH, SUMMARY_DIM)
 
 
+@pytest.mark.parametrize("time_embedding", [None, "time2vec"])
+def test_explicit_times_are_per_example_and_independent_of_channel_position(time_embedding):
+    frames = keras.ops.repeat(_masking_input()[:1], BATCH, axis=0)
+    frames = keras.ops.concatenate([frames, -frames], axis=-1)
+    times = [[0, 1, 2, 4, 5], [0, 2, 3, 6, 9]]
+    x = _with_times(frames, times)
+    kwargs = dict(return_sequences=True, embed_dims=(4,), num_heads=(1,), time_embedding=time_embedding)
+    last = _make(time_axis=-1, **kwargs)
+    expected = keras.ops.convert_to_numpy(last(x))
+
+    assert last.patch_embedding.kernel.shape[-2] == frames.shape[-1]
+    assert not np.allclose(expected[0], expected[1])
+    np.testing.assert_allclose(keras.ops.convert_to_numpy(last(keras.ops.flip(x, axis=0))), expected[::-1], atol=1e-6)
+
+    x_middle = keras.ops.concatenate([x[..., :1], x[..., -1:], x[..., 1:-1]], axis=-1)
+    middle = _make(time_axis=1, **kwargs)
+    middle(x_middle)
+    middle.set_weights(last.get_weights())
+    np.testing.assert_allclose(keras.ops.convert_to_numpy(middle(x_middle)), expected, atol=1e-6)
+    decoder_times = AutoregressiveConditionBuilder.resolve_decoder_time(middle, x_middle)
+    np.testing.assert_array_equal(keras.ops.convert_to_numpy(decoder_times), times)
+
+
 def test_symbolic_shape_preserves_dynamic_steps_and_resolution():
     net = _make(return_sequences=True)
     x = keras.Input(shape=(None, None, None, CHANNELS))
@@ -131,6 +161,21 @@ def test_masked_nan_frames_do_not_change_summary():
 
     expected = keras.ops.convert_to_numpy(net(x, training=False, mask=mask))
     actual = keras.ops.convert_to_numpy(net(_replace_masked_frames_with_nan(x, mask), training=False, mask=mask))
+
+    assert np.isfinite(actual).all()
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+
+def test_masked_nan_timestamps_do_not_change_recurrent_time_embedding():
+    net = _make(return_sequences=True, embed_dims=(4,), num_heads=(1,), time_axis=-1, time_embedding="gru")
+    frames = _masking_input()
+    mask = _frame_mask()
+    times = keras.ops.convert_to_tensor([[0.0, 1.0, 2.0, 4.0, 5.0], [0.0, 2.0, 3.0, 6.0, 9.0]])
+    x = _with_times(frames, times)
+    x_with_nan = _with_times(frames, keras.ops.where(mask, times, np.nan))
+
+    expected = keras.ops.convert_to_numpy(net(x, mask=mask))
+    actual = keras.ops.convert_to_numpy(net(x_with_nan, mask=mask))
 
     assert np.isfinite(actual).all()
     np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
@@ -215,11 +260,13 @@ def test_save_and_load_with_non_default_options(tmp_path, return_sequences):
         expansion_factor=3.0,
         time_embedding="gru",
         time_embed_dim=5,
+        time_axis=-1,
         temporal_kernel_size=5,
         base_distribution=None if return_sequences else "normal",
     )
     model = keras.Sequential([keras.Input(shape=(None, None, None, CHANNELS)), net])
-    x = keras.random.normal((BATCH, NUM_STEPS, 8, 10, CHANNELS), seed=97)
+    frames = keras.random.normal((BATCH, NUM_STEPS, 8, 10, CHANNELS - 1), seed=97)
+    x = _with_times(frames, [[0, 1, 2, 4, 5], [0, 2, 3, 6, 9]])
     expected = model(x, training=False)
 
     model_path = tmp_path / "space_time.keras"
@@ -227,6 +274,7 @@ def test_save_and_load_with_non_default_options(tmp_path, return_sequences):
     restored = keras.saving.load_model(model_path)
 
     assert restored.layers[0].patch_embedding.kernel_size == (5, 4, 4)
+    assert restored.layers[0].time_axis == -1
     assert type(restored.layers[0].base_distribution) is type(net.base_distribution)
     np.testing.assert_allclose(
         keras.ops.convert_to_numpy(restored(x, training=False)), keras.ops.convert_to_numpy(expected), atol=1e-6

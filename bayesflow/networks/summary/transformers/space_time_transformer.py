@@ -45,8 +45,8 @@ class SpaceTimeTransformer(Transformer):
     gate_ffn : bool, optional
         Whether to gate feedforward residual branches, by default True.
     time_embedding : str or None, optional
-        Embedding for frame positions: ``"time2vec"`` (default), ``"lstm"``, or
-        ``"gru"``. If None, raw frame positions are concatenated to the features.
+        Embedding for frame times: ``"time2vec"`` (default), ``"lstm"``, or
+        ``"gru"``. If None, raw time values are concatenated to the features.
     time_embed_dim : int, optional
         Width of the time embedding, by default 8.
     patch_size : int, optional
@@ -61,7 +61,14 @@ class SpaceTimeTransformer(Transformer):
         Mixed compute dtype of the underlying Keras attention layers.
     temporal_kernel_size : int, optional
         Number of neighboring frames covered by the patch embedding, by default 3.
-        Use 1 to embed frames independently before attention.
+        Use 1 for irregular sampling to embed each frame independently before
+        temporal attention. Larger kernels mix frames by index before time embedding.
+    time_axis : int or None, optional
+        Index in the last (channel) dimension of the input that contains frame times.
+        The timestamp must be constant across the height and width of each frame
+        and can vary across frames and examples. This channel is read at spatial
+        index ``(0, 0)`` and excluded from the patch convolution. If None (default),
+        integer frame positions are used.
     **kwargs
         Additional arguments forwarded to :class:`SummaryNetwork`. The optional
         ``base_distribution`` is supported in summary mode.
@@ -95,11 +102,14 @@ class SpaceTimeTransformer(Transformer):
         flash_attention: bool | None = None,
         attention_dtype: str | None = None,
         temporal_kernel_size: int = 3,
+        time_axis: int | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
 
         check_lengths_same(embed_dims, num_heads)
+        if time_axis is not None and (not isinstance(time_axis, int) or isinstance(time_axis, bool)):
+            raise ValueError(f"time_axis must be an integer channel index or None, got {time_axis!r}.")
 
         if time_embedding is None:
             self.time_embedding = None
@@ -128,6 +138,7 @@ class SpaceTimeTransformer(Transformer):
         self.flash_attention = flash_attention
         self.attention_dtype = attention_dtype
         self.temporal_kernel_size = temporal_kernel_size
+        self.time_axis = time_axis
 
         spatial_kernel_size = patch_size + 1
         self.patch_embedding = keras.layers.Conv3D(
@@ -176,6 +187,7 @@ class SpaceTimeTransformer(Transformer):
         ----------
         x : Tensor
             Input of shape ``(batch_size, time_steps, height, width, channels)``.
+            If ``time_axis`` is set, one channel contains the frame timestamps.
         training : bool, optional
             Passed to dropout and normalization layers, by default False.
         attention_mask : Tensor, optional
@@ -197,8 +209,20 @@ class SpaceTimeTransformer(Transformer):
             frame_mask = keras.ops.cast(frame_mask, "bool")
             x = keras.ops.where(frame_mask[..., None, None, None], x, 0)
 
+        time = None
+        if self.time_axis is not None:
+            time = self._extract_time(x)
+            channels = keras.ops.shape(x)[-1]
+            channel = self.time_axis % channels
+            if channel == 0:
+                x = x[..., 1:]
+            elif channel == channels - 1:
+                x = x[..., :-1]
+            else:
+                x = keras.ops.concatenate([x[..., :channel], x[..., channel + 1 :]], axis=-1)
+
         tokens = self._embed_patches(x)
-        tokens = self._embed_time(tokens, training=training)
+        tokens = self._embed_time(tokens, time=time, training=training)
 
         for block in self.attention_blocks:
             tokens = block(tokens, training=training, attention_mask=frame_mask)
@@ -227,21 +251,30 @@ class SpaceTimeTransformer(Transformer):
     def compute_mask(self, inputs, mask=None):
         return None
 
+    def _extract_time(self, x: Tensor) -> Tensor:
+        return x[:, :, 0, 0, self.time_axis]
+
     def _embed_patches(self, x: Tensor) -> Tensor:
         patches = self.spatial_positions(self.patch_embedding(x))
         batch, steps, rows, columns, embed_dim = keras.ops.shape(patches)
 
         return keras.ops.reshape(patches, (batch, steps, rows * columns, embed_dim))
 
-    def _embed_time(self, tokens: Tensor, training: bool) -> Tensor:
+    def _embed_time(self, tokens: Tensor, time: Tensor | None, training: bool) -> Tensor:
         batch, steps, patches, _ = keras.ops.shape(tokens)
 
+        if time is not None:
+            time = keras.ops.cast(time, tokens.dtype)
+
         if self.time_embedding is None:
-            positions = keras.ops.arange(steps, dtype=tokens.dtype)[None, :, None]
+            if time is None:
+                time = keras.ops.arange(steps, dtype=tokens.dtype)[None, :]
+            positions = time[..., None]
         else:
             # The embedding layers append positions to their input features.
-            empty_features = keras.ops.zeros((1, steps, 0), dtype=tokens.dtype)
-            positions = self.time_embedding(empty_features, training=training)
+            time_batch = 1 if time is None else batch
+            empty_features = keras.ops.zeros((time_batch, steps, 0), dtype=tokens.dtype)
+            positions = self.time_embedding(empty_features, t=time, training=training)
 
         time_width = keras.ops.shape(positions)[-1]
         positions = keras.ops.broadcast_to(positions[:, :, None, :], (batch, steps, patches, time_width))

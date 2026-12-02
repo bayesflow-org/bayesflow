@@ -130,6 +130,20 @@ def split_tensors(data: Mapping[any, Tensor], axis: int = -1) -> Mapping[any, Te
     return result
 
 
+def split_samples(samples: Mapping[str, Tensor]) -> dict[str, Tensor]:
+    """Split sample features without moving backend tensors to NumPy."""
+    result = {}
+    for key, value in samples.items():
+        if len(value.shape) == 1:
+            result[key] = value
+        elif value.shape[-1] == 1:
+            result[key] = keras.ops.squeeze(value, axis=-1)
+        else:
+            for index, split in enumerate(keras.ops.split(value, value.shape[-1], axis=-1)):
+                result[f"{key}_{index}"] = keras.ops.squeeze(split, axis=-1)
+    return result
+
+
 def dim_maybe_nested(obj: Mapping | Tensor, axis: int = 0):
     if isinstance(obj, dict):
         sizes = [dim_maybe_nested(v) for v in obj.values()]

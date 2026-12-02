@@ -331,10 +331,14 @@ def test_tensor_outputs_with_each_decoder(autoregressive_estimator, autoregressi
         num_samples=2,
         conditions=conditions,
         seed=123,
+        split=True,
+        return_summaries=True,
         to_numpy=False,
     )
     log_prob = autoregressive_estimator.log_prob(autoregressive_data, to_numpy=False)
 
+    assert set(samples) == {"inference_variables_0", "inference_variables_1", "_summaries"}
+    assert samples["_summaries"].shape[:2] == (3, 5)
     assert all(keras.ops.is_tensor(value) for value in samples.values())
     assert keras.ops.is_tensor(log_prob)
 
@@ -356,17 +360,66 @@ def test_log_prob_adds_adapter_log_det_after_summing_steps(autoregressive_estima
     np.testing.assert_allclose(actual, expected + event_size * np.log(scale), rtol=1e-5, atol=1e-5)
 
 
-def test_padding_masks_ignore_masked_values(autoregressive_estimator, autoregressive_data):
+def test_masked_log_prob_adapter_log_det_counts_valid_steps(autoregressive_estimator, autoregressive_data):
+    build_estimator(autoregressive_estimator, autoregressive_data)
+    scale = np.float32(2.0)
+    transformed = autoregressive_data | {
+        "inference_variables": autoregressive_data["inference_variables"] * scale,
+    }
+    expected = autoregressive_estimator.log_prob(transformed)
+
+    autoregressive_estimator.adapter = Adapter().scale("inference_variables", by=scale)
+    actual = autoregressive_estimator.log_prob(autoregressive_data)
+
+    event_sizes = autoregressive_data["inference_mask"].sum(axis=1) * 2
+    np.testing.assert_allclose(actual, expected + event_sizes * np.log(scale), rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("padding_value", [1e4, np.nan, np.inf, -np.inf])
+def test_padding_masks_ignore_masked_values(autoregressive_estimator, autoregressive_data, padding_value):
     build_estimator(autoregressive_estimator, autoregressive_data)
     expected = autoregressive_estimator.log_prob(autoregressive_data)
+    expected_loss = autoregressive_estimator.compute_metrics(
+        **keras.tree.map_structure(keras.ops.convert_to_tensor, autoregressive_data),
+        stage="validation",
+    )["loss"]
 
     perturbed = {key: value.copy() for key, value in autoregressive_data.items()}
     padding = ~autoregressive_data["inference_mask"]
-    perturbed["inference_variables"][padding] = 1e4
+    perturbed["inference_variables"][padding] = padding_value
     perturbed["summary_variables"][padding] = -1e4
     actual = autoregressive_estimator.log_prob(perturbed)
+    actual_loss = autoregressive_estimator.compute_metrics(
+        **keras.tree.map_structure(keras.ops.convert_to_tensor, perturbed),
+        stage="validation",
+    )["loss"]
 
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(
+        keras.ops.convert_to_numpy(actual_loss),
+        keras.ops.convert_to_numpy(expected_loss),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+
+
+def test_masked_nonfinite_padding_does_not_poison_standardization(autoregressive_estimator, autoregressive_data):
+    config = autoregressive_estimator.get_config() | {"standardize": "inference_variables"}
+    estimator = AutoregressiveEstimator.from_config(config)
+    build_estimator(estimator, autoregressive_data)
+    data = {key: value.copy() for key, value in autoregressive_data.items()}
+    data["inference_variables"][~data["inference_mask"]] = np.inf
+
+    result = estimator.compute_metrics(
+        **keras.tree.map_structure(keras.ops.convert_to_tensor, data),
+        stage="training",
+    )
+
+    valid = autoregressive_data["inference_variables"][autoregressive_data["inference_mask"]]
+    layer = estimator.standardizer.standardize_layers["inference_variables"]
+    assert np.isfinite(keras.ops.convert_to_numpy(result["loss"]))
+    assert float(keras.ops.convert_to_numpy(layer.count[0])) == len(valid)
+    np.testing.assert_allclose(keras.ops.convert_to_numpy(layer.moving_mean[0]), valid.mean(axis=0), rtol=1e-5)
 
 
 def test_save_and_load_with_each_decoder(tmp_path, autoregressive_estimator, autoregressive_data):

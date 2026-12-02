@@ -421,7 +421,7 @@ class ResidualUViT(keras.Layer):
 
     def _compute_time_embedding(self, t: Tensor, training: bool) -> Tensor:
         # Ensure shape [B, 1] even if t comes in with extra dims.
-        t = keras.ops.reshape(t, (t.shape[0], -1))[:, :1]
+        t = keras.ops.reshape(t, (keras.ops.shape(t)[0], -1))[:, :1]
         return self.time_emb(t, training=training)
 
     def _run_down_stage(self, idx: int, x: Tensor, t_emb: Tensor, training: bool) -> Tensor:

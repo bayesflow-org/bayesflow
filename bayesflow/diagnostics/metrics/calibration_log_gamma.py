@@ -1,9 +1,9 @@
 from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
-from scipy.stats import binom
 
 from ...utils.dict_utils import dicts_to_arrays, compute_test_quantities
+from ...utils.ecdf.gamma import log_gamma_test
 
 
 def calibration_log_gamma(
@@ -26,11 +26,9 @@ def calibration_log_gamma(
     This diagnostic is typically more sensitive than the Kolmogorov-Smirnoff test or
     ChiSq test.
 
-    [1]  Martin Modrák. Angie H. Moon. Shinyoung Kim. Paul Bürkner. Niko Huurre.
-    Kateřina Faltejsková. Andrew Gelman. Aki Vehtari.
-    "Simulation-Based Calibration Checking for Bayesian Computation:
-    The Choice of Test Quantities Shapes Sensitivity."
-    Bayesian Anal. 20 (2) 461 - 488, June 2025. https://doi.org/10.1214/23-BA1404
+    [1] Modrák, M., Moon, A. H., Kim, S., Bürkner, P., Huurre, N., Faltejsková, K., Gelman, A., & Vehtari, A.
+    (2025). Simulation-based calibration checking for Bayesian computation: The choice of test quantities
+    shapes sensitivity. Bayesian Analysis, 20(2), 461-488. https://doi.org/10.1214/23-BA1404
 
     Parameters
     ----------
@@ -100,24 +98,11 @@ def calibration_log_gamma(
         variable_names=variable_names,
     )
 
-    num_ranks = samples["estimates"].shape[0]
     num_post_draws = samples["estimates"].shape[1]
 
     # rank statistics
     ranks = np.sum(samples["estimates"] < samples["targets"][:, None], axis=1)
-
-    # null distribution and threshold
-    null_distribution = gamma_null_distribution(num_ranks, num_post_draws, num_null_draws, rng=rng)
-    null_quantile = np.quantile(null_distribution, quantile)
-
-    # compute log gamma for each parameter
-    log_gammas = np.empty(ranks.shape[-1])
-    p_values = np.empty(ranks.shape[-1])
-
-    for i in range(ranks.shape[-1]):
-        gamma = gamma_discrepancy(ranks[:, i], num_post_draws=num_post_draws)
-        log_gammas[i] = np.log(gamma / null_quantile)
-        p_values[i] = (1 + np.sum(null_distribution <= gamma)) / (1 + num_null_draws)
+    log_gammas, p_values = log_gamma_test(ranks, num_post_draws, quantile, num_null_draws, rng)
 
     output = {
         "values": log_gammas,
@@ -127,84 +112,3 @@ def calibration_log_gamma(
     }
 
     return output
-
-
-def gamma_null_distribution(
-    num_ranks: int,
-    num_post_draws: int = 1000,
-    num_null_draws: int = 1000,
-    rng: np.random.Generator | int = None,
-) -> np.ndarray:
-    """
-    Computes the distribution of expected gamma values under uniformity of ranks.
-
-    Parameters
-    ----------
-    num_ranks : int
-        Number of ranks to use for each gamma.
-    num_post_draws : int, default 1000
-        Number of posterior draws that were used to calculate the rank distribution.
-    num_null_draws : int, default 1000
-        Number of returned gamma values under uniformity of ranks.
-    rng : np.random.Generator or int, optional (default = None)
-        Random generator or seed.
-
-    Returns
-    -------
-    result : np.ndarray
-        Array of shape (num_null_draws,) containing gamma values under uniformity of ranks.
-    """
-    rng = np.random.default_rng(rng)
-    z_i = np.arange(1, num_post_draws + 2) / (num_post_draws + 1)
-    gamma = np.empty(num_null_draws)
-
-    # loop non-vectorized to reduce memory footprint
-    for i in range(num_null_draws):
-        u = rng.uniform(size=num_ranks)
-        F_z = np.mean(u[:, None] < z_i, axis=0)
-        bin_1 = binom.cdf(num_ranks * F_z, num_ranks, z_i)
-        bin_2 = 1 - binom.cdf(num_ranks * F_z - 1, num_ranks, z_i)
-
-        gamma[i] = 2 * np.min(np.minimum(bin_1, bin_2))
-
-    return gamma
-
-
-def gamma_discrepancy(ranks: np.ndarray, num_post_draws: int = 100) -> float:
-    """
-    Quantifies deviation from uniformity by the likelihood of observing the
-    most extreme point on the empirical CDF of the given rank distribution
-    according to [1] (equation 7).
-
-    [1]  Martin Modrák. Angie H. Moon. Shinyoung Kim. Paul Bürkner. Niko Huurre.
-    Kateřina Faltejsková. Andrew Gelman. Aki Vehtari.
-    "Simulation-Based Calibration Checking for Bayesian Computation:
-    The Choice of Test Quantities Shapes Sensitivity."
-    Bayesian Anal. 20 (2) 461 - 488, June 2025. https://doi.org/10.1214/23-BA1404
-
-    Parameters
-    ----------
-    ranks : array of shape (num_ranks,)
-        Empirical rank distribution
-    num_post_draws : int, optional, default 100
-        Number of posterior draws used to generate ranks.
-
-    Returns
-    -------
-    result : float
-        Gamma discrepancy values for each parameter.
-    """
-    num_ranks = len(ranks)
-
-    # observed count of ranks smaller than i
-    R_i = np.array([sum(ranks < i) for i in range(1, num_post_draws + 2)])
-
-    # expected proportion of ranks smaller than i
-    z_i = np.arange(1, num_post_draws + 2) / (num_post_draws + 1)
-
-    bin_1 = binom.cdf(R_i, num_ranks, z_i)
-    bin_2 = 1 - binom.cdf(R_i - 1, num_ranks, z_i)
-
-    # likelihood of obtaining the most extreme point on the empirical CDF
-    # if the rank distribution was indeed uniform
-    return float(2 * np.min(np.minimum(bin_1, bin_2)))

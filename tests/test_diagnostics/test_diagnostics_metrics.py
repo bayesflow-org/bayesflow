@@ -145,20 +145,18 @@ def test_canonical_correlation_metric_with_dict_inputs():
 def test_classifier_two_sample_test(random_samples_a, random_samples_b):
     c2st = bf.diagnostics.metrics.classifier_two_sample_test
 
-    # a single number is returned, which is 0.5 for identical and larger for differing distributions
-    metric = c2st(estimates=random_samples_a[:2000], targets=random_samples_a[2000:4000], cross_validation_splits=1)
-    assert 0.55 > metric > 0.45
+    # the score is 0.5 for identical and larger for differing distributions
+    results = c2st(estimates=random_samples_a[:2000], targets=random_samples_a[2000:4000], cross_validation_splits=1)
+    assert 0.55 > results["score"] > 0.45
 
-    metric = c2st(estimates=random_samples_a[:2000], targets=random_samples_b[:2000], cross_validation_splits=1)
-    assert metric > 0.55
+    results = c2st(estimates=random_samples_a[:2000], targets=random_samples_b[:2000], cross_validation_splits=1)
+    assert results["score"] > 0.55
 
-    # all statistics of all splits are returned; the conformal test is included automatically whenever
-    # a dictionary is returned, and detects the difference
+    # all statistics of all splits are returned, and the conformal test detects the difference
     metrics = c2st(
         estimates=random_samples_a[:2000],
         targets=random_samples_b[:2000],
         cross_validation_splits=3,
-        return_metric_only=False,
     )
     assert len(metrics["scores"]) == len(metrics["conformal_p_values"]) == 3
     assert (np.array(metrics["scores"]) > 0.55).all()
@@ -173,11 +171,9 @@ def test_classifier_two_sample_test(random_samples_a, random_samples_b):
         estimates=random_samples_a[:3000],
         targets=random_samples_a[3000:4000],
         cross_validation_splits=1,
-        conformal=True,
     )
     assert 0.4 < metrics["auc"] < 0.6
     assert metrics["conformal_p_value"] > 0.001
-    assert "classifiers" not in metrics
 
     # the permutation p-values are resolved up to 1 / (num_permutations + 1). The two distributions differ
     # clearly, so the rank-based statistic attains the smallest possible p-value.
@@ -211,14 +207,14 @@ def test_classifier_two_sample_test(random_samples_a, random_samples_b):
     weights = [w.copy() for w in compiled.get_weights()]
 
     for classifier in (compiled, build_classifier(), build_classifier):
-        metric = c2st(
+        results = c2st(
             estimates=random_samples_a[:500],
             targets=random_samples_b[:500],
             classifier=classifier,
             cross_validation_splits=1,
             max_epochs=5,
         )
-        assert 0 <= metric <= 1
+        assert 0 <= results["score"] <= 1
 
     # the classifier that was passed in is cloned, not trained
     assert all(np.array_equal(before, after) for before, after in zip(weights, compiled.get_weights()))
@@ -232,7 +228,6 @@ def test_classifier_two_sample_test(random_samples_a, random_samples_b):
         targets=random_samples_b[:400],
         cross_validation_splits=1,
         max_epochs=5,
-        conformal=True,
         num_permutations=2,
     )
     first, second, other = [c2st(**kwargs, seed=seed) for seed in (42, 42, 7)]
@@ -252,8 +247,8 @@ def test_local_classifier_two_sample_test():
     theta_approx = rng.normal(size=(n, 2))
 
     # flat conditions are appended as columns; the marginals of theta agree, so only the local test detects it
-    metric = c2st(estimates=theta_approx, targets=theta, conditions=x, cross_validation_splits=1, max_epochs=30)
-    assert metric > 0.7
+    results = c2st(estimates=theta_approx, targets=theta, conditions=x, cross_validation_splits=1, max_epochs=30)
+    assert results["score"] > 0.7
 
     # set-valued conditions are summarized by a summary network trained jointly with the classifier
     x_set = theta[:, None, :] + 0.1 * rng.normal(size=(n, 10, 2))
@@ -264,10 +259,94 @@ def test_local_classifier_two_sample_test():
         summary_network=bf.networks.DeepSet(summary_dim=4),
         cross_validation_splits=1,
         max_epochs=30,
-        return_metric_only=False,
     )
     assert results["score"] > 0.7
     assert len(results["classifiers"][0].inputs) == 2
+
+    # several posterior draws per condition
+    draws = rng.normal(size=(n // 4, 4, 2))
+    results = c2st(
+        estimates=draws,
+        targets=theta[: n // 4],
+        conditions=x[: n // 4],
+        cross_validation_splits=2,
+        max_epochs=30,
+    )
+    assert results["auc"] > 0.7 and results["conformal_p_value"] < 0.01
+    assert results["sbc_p_value"] < 0.01 and results["sbc_log_gamma"] < 0
+    with pytest.raises(ShapeError):
+        c2st(estimates=draws, targets=theta, conditions=x)
+    with pytest.raises(ShapeError):
+        c2st(estimates=draws, targets=draws, conditions=x[: n // 4])
+
+
+def test_classifier_two_sample_test_conditions():
+    """Several draws per condition: errors, summary networks, permutations and training on fewer draws."""
+    c2st = bf.diagnostics.metrics.classifier_two_sample_test
+    rng = np.random.default_rng(2026)
+    n, draws = 200, 4
+    theta = rng.normal(size=(n, 2))
+    x = theta + 0.1 * rng.normal(size=(n, 2))
+    bad_draws = rng.normal(size=(n, draws, 2))
+
+    # invalid inputs fail with a clear error before any training
+    with pytest.raises(ShapeError):
+        c2st(estimates=bad_draws, targets=theta[:, :1], conditions=x)
+    with pytest.raises(ValueError, match="summary_network"):
+        c2st(estimates=theta, targets=theta, summary_network=bf.networks.DeepSet(summary_dim=4))
+    with pytest.raises(ShapeError, match="flat vector"):
+        c2st(estimates=bad_draws, targets=theta, conditions=x[:, None])
+    with pytest.raises(ValueError, match="cross_validation_splits"):
+        c2st(estimates=bad_draws[:3], targets=theta[:3], conditions=x[:3], cross_validation_splits=5)
+    with pytest.raises(ValueError, match="cross_validation_splits"):
+        c2st(estimates=theta[:3], targets=theta[3:], cross_validation_splits=5)
+    for num_training_draws in (0, draws + 1):
+        with pytest.raises(ValueError, match="num_training_draws"):
+            c2st(estimates=bad_draws, targets=theta, conditions=x, num_training_draws=num_training_draws)
+    with pytest.raises(ValueError, match="num_training_draws"):
+        c2st(estimates=theta, targets=theta, num_training_draws=1)
+
+    # a split holding out a single condition is too small for the conformal test, which is skipped
+    results = c2st(
+        estimates=bad_draws[:3], targets=theta[:3], conditions=x[:3], cross_validation_splits=3, max_epochs=1
+    )
+    assert "conformal_p_value" not in results and "score" in results
+
+    # training on a single draw per condition, the held-out conditions are still evaluated with all draws
+    results = c2st(
+        estimates=bad_draws,
+        targets=theta,
+        conditions=x,
+        num_training_draws=1,
+        cross_validation_splits=2,
+        max_epochs=30,
+    )
+    assert results["sbc_p_value"] < 0.01 and results["conformal_p_value"] < 0.01
+    assert len(results["sbc_p_values"]) == 2
+
+    # the classifier looks the set-valued conditions up by index and summarizes them
+    x_set = theta[:, None, :] + 0.1 * rng.normal(size=(n, 5, 2))
+    results = c2st(
+        estimates=bad_draws,
+        targets=theta,
+        conditions=x_set,
+        summary_network=bf.networks.DeepSet(summary_dim=4),
+        cross_validation_splits=1,
+        max_epochs=10,
+    )
+    assert {"auc", "conformal_p_value", "sbc_log_gamma", "sbc_p_value"} <= set(results)
+
+    # the permutation test with conditions permutes the labels within each condition
+    results = c2st(
+        estimates=bad_draws[:100],
+        targets=theta[:100],
+        conditions=x[:100],
+        num_training_draws=2,
+        cross_validation_splits=1,
+        max_epochs=5,
+        num_permutations=2,
+    )
+    assert all(1 / 3 <= p <= 1 for p in results["permutation_p_values"].values())
 
 
 def test_classifier_two_sample_test_sklearn(random_samples_a, random_samples_b):
@@ -282,7 +361,6 @@ def test_classifier_two_sample_test_sklearn(random_samples_a, random_samples_b):
             targets=random_samples_b[:1000],
             classifier=classifier,
             cross_validation_splits=2,
-            return_metric_only=False,
         )
         assert results["score"] > 0.55 and results["auc"] > 0.55 and results["conformal_p_value"] < 0.01
         assert all(isinstance(c, ensemble.RandomForestClassifier) for c in results["classifiers"])
@@ -292,15 +370,34 @@ def test_classifier_two_sample_test_sklearn(random_samples_a, random_samples_b):
     rng = np.random.default_rng(2026)
     theta = rng.normal(size=(1000, 2))
     x = theta + 0.1 * rng.normal(size=(1000, 2))
-    metric = c2st(estimates=rng.normal(size=(1000, 2)), targets=theta, conditions=x, classifier=forest)
-    assert metric > 0.7
+    results = c2st(estimates=rng.normal(size=(1000, 2)), targets=theta, conditions=x, classifier=forest)
+    assert results["score"] > 0.7
+
+    # several draws per condition, with flat copies of the conditions and a single training draw per condition
+    results = c2st(
+        estimates=rng.normal(size=(500, 4, 2)),
+        targets=theta[:500],
+        conditions=x[:500],
+        classifier=forest,
+        num_training_draws=1,
+        cross_validation_splits=2,
+    )
+    assert results["sbc_p_value"] < 0.01
+
+    with pytest.raises(ValueError, match="summary_network"):
+        c2st(
+            estimates=theta,
+            targets=theta,
+            conditions=x[:, None],
+            summary_network=bf.networks.DeepSet(summary_dim=4),
+            classifier=forest,
+        )
 
 
 def test_classifier_two_sample_test_statistics():
     """Unit tests for the test statistics, using synthetic classifier scores."""
-    from bayesflow.diagnostics.metrics.classifier_two_sample_test import (
-        _make_splits,
-        _predict_scores,
+    from bayesflow.diagnostics.metrics.classifier_two_sample_test import _make_splits, _predict_scores
+    from bayesflow.utils.classification.two_sample_statistics import (
         area_under_the_curve,
         conformal_test,
         regression_statistic,
@@ -376,13 +473,69 @@ def test_classifier_two_sample_test_statistics():
         shared = np.sqrt(rho) * rng.normal(size=(num_reps, n))
         reference = shared + shift + np.sqrt(1 - rho) * rng.normal(size=(num_reps, n))
         estimates = shared + np.sqrt(1 - rho) * rng.normal(size=(num_reps, n))
-        return np.mean([conformal_test(r, e, rng, paired=paired)[1] < 0.05 for r, e in zip(reference, estimates)])
+        groups = (np.arange(n), np.arange(n)) if paired else None
+        return np.mean([conformal_test(r, e, rng, groups=groups)[1] < 0.05 for r, e in zip(reference, estimates)])
 
     # the paired variance keeps the level for dependent scores, where the unpaired one is conservative
     lower, upper = binom.ppf((0.0005, 0.9995), 1000, 0.05) / 1000
     assert lower <= paired_rejection_rate(0.0, 1000) <= upper
     assert paired_rejection_rate(0.0, 1000, paired=False) < lower
     assert paired_rejection_rate(0.15, 200) > paired_rejection_rate(0.15, 200, paired=False) + 0.2
+
+    # several draws per condition: the grouped variance keeps the level, where ignoring the groups is conservative
+    def grouped_rejection_rate(num_reps, grouped=True, n=100, draws=5, rho=0.8):
+        rejected = []
+        for _ in range(num_reps):
+            shared = np.sqrt(rho) * rng.normal(size=(n, 1))
+            reference = (shared + np.sqrt(1 - rho) * rng.normal(size=(n, 1))).ravel()
+            estimates = (shared + np.sqrt(1 - rho) * rng.normal(size=(n, draws))).ravel()
+            groups = (np.arange(n), np.repeat(np.arange(n), draws)) if grouped else None
+            rejected.append(conformal_test(reference, estimates, rng, groups=groups)[1] < 0.05)
+        return np.mean(rejected)
+
+    assert lower <= grouped_rejection_rate(1000) <= upper
+    assert grouped_rejection_rate(1000, grouped=False) < lower
+
+    # grouped splits keep all samples of a condition together, and permutations stay within conditions
+    from bayesflow.diagnostics.metrics.classifier_two_sample_test import _permute_labels
+
+    groups = np.r_[np.repeat(np.arange(20), 3), np.arange(20)]
+    labels = np.r_[np.zeros(60), np.ones(20)]
+    for splits in (_make_splits(labels, 1, 0.5, rng, groups, 0.2), _make_splits(labels, 4, 0.5, rng, groups, 0.2)):
+        for train_idx, val_idx in splits:
+            assert len(np.intersect1d(groups[train_idx], groups[val_idx])) == 0
+            assert len(train_idx) + len(val_idx) == len(labels)
+            # the early stopping rows taken by keras share at most one group with the remaining training rows
+            split_at = int(np.floor(len(train_idx) * 0.8))
+            assert len(np.intersect1d(groups[train_idx[:split_at]], groups[train_idx[split_at:]])) <= 1
+    # the rows before the early stopping split are shuffled across groups
+    train_idx = _make_splits(labels, 1, 0.5, rng, groups, 0.2)[0][0]
+    assert np.sum(np.diff(groups[train_idx]) != 0) > len(np.unique(groups[train_idx]))
+    # SBC ranks of the classifier scores are uniform under the null and skewed if the targets score higher
+    from bayesflow.utils.classification.two_sample_statistics import sbc_ranks
+
+    target_groups, estimate_groups = rng.permutation(200), rng.permutation(np.repeat(np.arange(200), 9))
+    ranks = sbc_ranks(rng.normal(size=200), rng.normal(size=1800), target_groups, estimate_groups, rng)
+    assert ranks.min() >= 0 and ranks.max() <= 9 and abs(ranks.mean() - 4.5) < 0.5
+    ranks = sbc_ranks(rng.normal(1, 1, size=200), rng.normal(size=1800), target_groups, estimate_groups, rng)
+    assert ranks.mean() > 6
+    # the ranks are taken within conditions: a target only sees the draws of its own condition
+    ranks = sbc_ranks(np.arange(3.0), np.repeat(np.arange(3.0), 2) - 0.5, np.array([2, 0, 1]), np.repeat([1, 2, 0], 2))
+    assert np.array_equal(ranks, [0, 2, 0])  # in the order of the sorted conditions
+    # ties are broken uniformly
+    assert set(sbc_ranks(np.zeros(500), np.zeros(1000), np.arange(500), np.repeat(np.arange(500), 2), rng)) == {0, 1, 2}
+
+    # training rows: the targets and the first draws of every condition, also for permuted labels
+    from bayesflow.diagnostics.metrics.classifier_two_sample_test import _training_rows
+
+    for row_labels in (labels, _permute_labels(labels, groups, rng)):
+        mask = _training_rows(row_labels, groups, 2)
+        assert np.all(mask[row_labels == 1])
+        assert all(np.sum(mask[(groups == g) & (row_labels == 0)]) == 2 for g in range(20))
+
+    permuted = _permute_labels(labels, groups, rng)
+    assert all(permuted[groups == g].sum() == 1 for g in range(20))
+    assert not np.array_equal(permuted, labels)
 
 
 def test_model_comparison_accuracy():
@@ -559,17 +712,10 @@ def test_calibration_log_gamma_pvalue():
     assert np.all(out["values"] < 0)
 
 
-def test_accuracy_random_points_gamma_pvalue(monkeypatch):
+def test_accuracy_random_points_gamma_pvalue():
     # conjugate Gaussian: theta ~ N(0, 1), x ~ N(theta, s^2) gives an exact posterior
-    import sys
-
     rng = np.random.default_rng(0)
     N, S, D, s, repetitions = 100, 50, 2, 0.5, 1000
-
-    # the null depends only on (N, S): simulate it once instead of once per repetition
-    null = bf.diagnostics.metrics.gamma_null_distribution(N, S, num_null_draws=2000, rng=rng)
-    module = sys.modules["bayesflow.diagnostics.metrics.accuracy_random_points"]
-    monkeypatch.setattr(module, "gamma_null_distribution", lambda *args, **kwargs: null)
 
     def rejection_rate(scale, repetitions):
         rejections = []

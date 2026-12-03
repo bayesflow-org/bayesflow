@@ -3,7 +3,7 @@ from collections.abc import Callable, Mapping, Sequence
 import numpy as np
 
 from ...utils.dict_utils import dicts_to_arrays
-from .calibration_log_gamma import gamma_discrepancy, gamma_null_distribution
+from ...utils.ecdf.gamma import log_gamma_test
 
 
 def _l2(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -139,11 +139,8 @@ def accuracy_random_points(
     dalpha = alpha_grid[1] - alpha_grid[0]
     atc = np.sum((ecp[midindex:] - alpha_grid[midindex:]) * dalpha)
 
-    # gamma test: under calibration the ranks are uniform on {0..num_draws}
-    gamma = gamma_discrepancy(num_closer, num_post_draws=num_draws)
-    gamma_null = gamma_null_distribution(num_datasets, num_draws, rng=rng)
-    log_gamma = np.log(gamma / np.quantile(gamma_null, quantile))
-    gamma_pvalue = (1 + np.sum(gamma_null <= gamma)) / (1 + len(gamma_null))
+    # gamma test: under calibration the ranks are uniform on {0...num_draws}
+    log_gamma, gamma_pvalue = log_gamma_test(num_closer, num_draws, quantile, rng=rng)
 
     variable_names = samples["estimates"].variable_names
     return {

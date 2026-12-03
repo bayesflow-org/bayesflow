@@ -4,11 +4,19 @@ import numpy as np
 
 import keras
 from scipy.special import expit, logit
-from scipy.stats import norm, rankdata
 
 from bayesflow.utils import logging
 from bayesflow.utils.exceptions import ShapeError
 from bayesflow.networks import MLP
+
+from bayesflow.utils.ecdf.gamma import log_gamma_test
+from bayesflow.utils.classification.two_sample_statistics import (
+    area_under_the_curve,
+    combine_p_values,
+    conformal_test,
+    regression_statistic,
+    sbc_ranks,
+)
 
 
 def classifier_two_sample_test(
@@ -22,28 +30,27 @@ def classifier_two_sample_test(
     max_epochs: int = 100,
     batch_size: int = 128,
     initial_learning_rate: float = 5e-4,
-    return_metric_only: bool = True,
     cross_validation_splits: int = 5,
     validation_split: float = 0.5,
     early_stopping_split: float = 0.2,
     standardize: bool = True,
     mlp_widths: Sequence | Literal["auto"] = "auto",
     classifier: keras.Model | Callable[[], keras.Model] | None = None,
-    conformal: bool | None = None,
+    num_training_draws: int | None = None,
     num_permutations: int = 0,
     seed: int | None = None,
     **kwargs,
-) -> float | Mapping[str, Any]:
+) -> dict[str, Any]:
     """
     C2ST metric [1, 4, 5] between samples from two distributions, computed with a neural classifier.
     Can be expensive in a loop, since each call trains at least one classifier.
 
     Besides the classification metric, two statistics are computed from the held-out classifier scores:
-    the global regression statistic ``mean((m(x) - pi)^2)`` of [2], which is only interpretable relative
-    to its permutation null since classifier variance inflates it, and the AUC, which is rank-based and
+    the global regression statistic ``mean((m(x) - pi)^2)`` of [2], and the AUC, which is rank-based and
     therefore robust to weak, miscalibrated or overfit classifiers [3]. P-values are available from a
-    label permutation test (``num_permutations``) and, for the AUC, from the conformal test of [3]
-    (``conformal``).
+    label permutation test (``num_permutations``) and, for the AUC, from the conformal test of [3],
+    which calibrates the ranks of the held-out scores without re-training. With several posterior draws per
+    condition, the held-out classifier scores also give an SBC rank test [6].
 
     [1] Lopez-Paz, D., & Oquab, M. (2016). Revisiting classifier two-sample tests. arXiv:1610.06545.
 
@@ -59,16 +66,21 @@ def classifier_two_sample_test(
     [5] Linhart, J., Gramfort, A., & Rodrigues, P. (2023). L-C2ST: Local Diagnostics for Posterior
     Approximations in Simulation-Based Inference. NeurIPS 2023.
 
+    [6] Modrák, M., Moon, A. H., Kim, S., Bürkner, P., Huurre, N., Faltejsková, K., Gelman, A., & Vehtari, A.
+    (2025). Simulation-based calibration checking for Bayesian computation: The choice of test quantities
+    shapes sensitivity. Bayesian Analysis, 20(2), 461-488. https://doi.org/10.1214/23-BA1404
+
     Parameters
     ----------
     estimates : np.ndarray
-        Array of shape (num_samples_est, num_variables), e.g., approximate posterior samples.
+        Array of shape (num_samples_est, num_variables), e.g., approximate posterior samples. With ``conditions``,
+        also of shape (num_conditions, num_draws_est, num_variables) for several posterior draws per condition.
     targets : np.ndarray
         Array of shape (num_samples_tar, num_variables), e.g., samples from a reference posterior.
     conditions : np.ndarray, optional
-        Observations of shape (num_samples, ...) for C2ST on the joint [4, 5]. The classifier distinguishes true pairs
-        ``(theta_i, x_i)`` from approximate pairs ``(theta~_i, x_i)`` with ``theta~_i ~ q(theta | x_i)``.
-        Requires equally many estimates, targets and conditions. Default is None.
+        Observations of shape (num_conditions, ...) for C2ST on the joint [4, 5]. The classifier distinguishes true
+        pairs ``(theta_i, x_i)`` from approximate pairs ``(theta~_i, x_i)`` with ``theta~_i ~ q(theta | x_i)``.
+        Estimates need one or several draws for every condition. Default is None.
     summary_network : keras.Layer, optional
         A summary network (e.g., from :py:mod:`bayesflow.networks`) applied only to the ``conditions``.
         Its outputs, which must be flat vectors, are appended to the parameters and fed to the classifier,
@@ -86,9 +98,6 @@ def classifier_two_sample_test(
     initial_learning_rate : float
         Peak learning rate of the default AdamW optimizer. Ignored if ``classifier`` is an already compiled model.
         Default is 5e-4.
-    return_metric_only : bool
-        If True, only the validation metric is returned; otherwise, also the other statistics, classifiers
-        and histories. Ignored if ``conformal`` is True or ``num_permutations`` is set. Default is True.
     cross_validation_splits : int
         Number of cross-validation splits. Default is 5.
     validation_split : float
@@ -112,11 +121,9 @@ def classifier_two_sample_test(
 
         Scikit-learn like classifiers are trained on all training samples without early stopping
         or class weights and cannot be combined with a ``summary_network``. Default is None.
-    conformal : bool, optional
-        Whether to additionally compute the conformal two-sample test of [3] (their budget-matched
-        "multiple" variant), which calibrates the ranks of the held-out scores without re-training and
-        therefore stays powerful for weak, biased or overfit classifiers. Default is None:
-        the test is included whenever a dictionary is returned anyway, since it costs no extra fits.
+    num_training_draws : int, optional
+        With several draws per condition, the number of draws per condition the classifier is trained on.
+        The held-out conditions are always evaluated with all draws. Default is None (train on all draws).
     num_permutations : int
         Number of label permutations for permutation p-values of the classification metric, the regression
         statistic and the AUC, with resolution ``1 / (num_permutations + 1)``. Default is 0 (no test).
@@ -130,75 +137,40 @@ def classifier_two_sample_test(
 
     Returns
     -------
-    results : float or dict
+    results : dict
+        Singular keys are combined over the cross-validation splits (statistics by their mean, p-values by
+        twice their mean), plural keys hold one value per split.
+
+        - ``score``, ``scores``: the classification metric, mapped to >= 0.5.
+        - ``auc``: the area under the ROC curve of the held-out scores.
+        - ``regression_statistic``: the global regression statistic of [2].
+        - ``classifiers``, ``histories``: the trained classifiers and their training histories.
+        - ``conformal_statistic(s)``, ``conformal_p_value(s)``: the conformal test of [3].
+        - ``sbc_log_gamma(s)``, ``sbc_p_value(s)``: with several draws per condition, the SBC rank test on the
+          classifier scores; ``log(gamma / gamma_null)`` is negative if it rejects at the 5% level.
+        - ``permutation_p_values``: permutation p-values of ``score``, ``regression_statistic`` and ``auc``,
+          if ``num_permutations > 0``.
     """
-    num_dims = estimates.shape[1]
-    if not num_dims == targets.shape[1]:
-        raise ShapeError(
-            f"estimates and targets can have a different number of samples (1st dim), "
-            f"but must have the same dimensionality (2nd dim). "
-            f"Found: estimates shape {estimates.shape[1]}, targets shape {targets.shape[1]}"
+    params, labels, groups, conditions, num_draws, input_dims = _prepare_data(
+        estimates, targets, conditions, summary_network, standardize
+    )
+    if num_training_draws is not None and (conditions is None or not 1 <= num_training_draws <= num_draws):
+        raise ValueError(
+            f"num_training_draws must be between 1 and the number of draws per condition ({num_draws}) and needs "
+            f"conditions, but found num_training_draws={num_training_draws}."
         )
-
-    num_estimates, num_targets = estimates.shape[0], targets.shape[0]
-    if conditions is None and summary_network is not None:
-        raise ValueError("A summary_network can only be passed together with conditions.")
-    if conditions is not None:
-        if not num_estimates == num_targets == conditions.shape[0]:
-            raise ShapeError(
-                f"The joint C2ST appends conditions[i] to both estimates[i] and targets[i], so all three must have "
-                f"the same number of samples. Found: {num_estimates} estimates, {num_targets} targets, "
-                f"{conditions.shape[0]} conditions."
-            )
-        if summary_network is None and conditions.ndim != 2:
-            raise ShapeError(
-                f"Without a summary_network, every condition must be a flat vector, i.e. conditions must have "
-                f"shape (num_samples, num_condition_variables), but found shape {conditions.shape}."
-            )
-    elif num_estimates != num_targets:
-        logging.warning(
-            f"Found {num_estimates} estimates but {num_targets} targets. The classifier is trained with class weights "
-            "to compensate, but the classification metric is still dominated by the ratio of the two sample sizes. "
-            "Prefer the AUC and the conformal test, which account for unequal sample sizes.",
-        )
-
-    # Include the conformal test whenever a dictionary of statistics is returned anyway
-    if conformal is None:
-        conformal = not return_metric_only or num_permutations > 0
-
-    rng = np.random.default_rng(seed)
-    seed_generator = keras.random.SeedGenerator(seed)
-
-    data = np.r_[estimates, targets]
-    labels = np.r_[np.zeros((num_estimates,)), np.ones((num_targets,))]
-    if conditions is not None and summary_network is None:
-        data = np.c_[data, np.r_[conditions, conditions]]
-
-    # Number of classifier inputs after appending the (summarized) conditions
-    input_dims = data.shape[1]
-    if summary_network is not None:
-        summary_shape = summary_network.compute_output_shape((1, *conditions.shape[1:]))
-        if len(summary_shape) != 2:
-            raise ShapeError(
-                f"The summary_network must output a flat vector for every condition, but its output for a "
-                f"batch of shape (1, *{conditions.shape[1:]}) has shape {tuple(summary_shape)}."
-            )
-        input_dims += summary_shape[-1]
 
     if mlp_widths == "auto":
         widths = 2 ** int(np.ceil(np.log2(10 * input_dims)))
         mlp_widths = [widths, widths]
 
-    # Standardize the pooled samples
-    if standardize:
-        data_std = np.std(data, axis=0)
-        data = (data - np.mean(data, axis=0)) / np.where(data_std == 0, 1.0, data_std)
-
-    if summary_network is not None:
-        data = (data, np.r_[conditions, conditions])
-
+    rng = np.random.default_rng(seed)
     split_kwargs = {
-        "data": data,
+        # With conditions, the classifier gets the index of the condition of every sample and looks it up
+        "data": params if conditions is None else (params, groups.astype("int32")),
+        "conditions": conditions,
+        "groups": groups,
+        "num_training_draws": num_training_draws,
         "classifier": classifier,
         "summary_network": summary_network,
         "mlp_widths": mlp_widths,
@@ -213,76 +185,179 @@ def classifier_two_sample_test(
         "validation_split": validation_split,
         "early_stopping_split": early_stopping_split,
         "rng": rng,
-        "seed_generator": seed_generator,
-        "paired": conditions is not None,
+        "seed_generator": keras.random.SeedGenerator(seed),
     }
 
     folds = fit_splits(split_labels=labels, **split_kwargs)
     results = summarize(folds)
-
-    if conformal:
-        statistics, p_values, held_out_sizes = [], [], []
-        for fold in folds:
-            target_scores, estimate_scores = _split_by_label(fold)
-            statistic, p_value = conformal_test(target_scores, estimate_scores, rng, paired=conditions is not None)
-            statistics.append(statistic)
-            p_values.append(p_value)
-            held_out_sizes.append(min(len(target_scores), len(estimate_scores)))
-
-        if min(held_out_sizes) < 30:
-            logging.warning(
-                f"The conformal test is only asymptotically valid and its normal approximation needs many "
-                f"held-out samples from both distributions, but only {min(held_out_sizes)} samples of one "
-                f"distribution are used. Consider passing more samples or reducing cross_validation_splits.",
-            )
-
-        # Combine the p-values of the splits
-        if len(p_values) > 1:
-            combined_p_value = min(1.0, 2 * np.mean(p_values))
-        else:
-            combined_p_value = p_values[0]
-
-        results |= {
-            "conformal_statistic": np.mean(statistics),
-            "conformal_statistics": statistics,
-            "conformal_p_value": combined_p_value,
-            "conformal_p_values": p_values,
-        }
-
+    results |= _conformal_results(folds, rng)
+    if num_draws > 1:
+        results |= _sbc_results(folds, num_draws, rng)
     if num_permutations > 0:
-        # Statistics of interest, mapped such that larger values indicate a larger discrepancy
-        test_statistics = {
-            "score": lambda summary: summary["score"],
-            "regression_statistic": lambda summary: summary["regression_statistic"],
-            "auc": lambda summary: abs(summary["auc"] - 0.5),
-        }
+        results["permutation_p_values"] = _permutation_p_values(results, labels, num_permutations, split_kwargs)
 
-        # Under the null hypothesis, the pooled labels are exchangeable, so re-running the whole
-        # procedure on permuted labels samples from the null distribution of the statistics
-        observed = results
-        null_summaries = (
-            summarize(fit_splits(split_labels=_permute_labels(labels, conditions is not None, rng), **split_kwargs))
-            for _ in range(num_permutations)
+    results["classifiers"] = [fold["classifier"] for fold in folds]
+    results["histories"] = [fold["history"] for fold in folds]
+    return results
+
+
+def _prepare_data(
+    estimates: np.ndarray,
+    targets: np.ndarray,
+    conditions: np.ndarray | None,
+    summary_network: keras.Layer | None,
+    standardize: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None, int, int]:
+    """
+    Validate the inputs and pool the samples. Returns the (standardized) parameters, their labels, the index of the
+    condition of every sample, the (standardized) conditions, the number of draws per condition and the number of
+    classifier inputs.
+    """
+    num_dims = estimates.shape[-1]
+    if not num_dims == targets.shape[-1]:
+        raise ShapeError(
+            f"estimates and targets can have a different number of samples, "
+            f"but must have the same dimensionality (last dim). "
+            f"Found: estimates shape {estimates.shape}, targets shape {targets.shape}"
         )
 
-        null_statistics = {key: [] for key in test_statistics}
-        for summary in null_summaries:
-            for key, statistic in test_statistics.items():
-                null_statistics[key].append(statistic(summary))
+    if conditions is None and summary_network is not None:
+        raise ValueError("A summary_network can only be passed together with conditions.")
 
-        results["permutation_p_values"] = {
-            key: (1 + np.sum(np.array(null_statistics[key]) >= statistic(observed))) / (num_permutations + 1)
-            for key, statistic in test_statistics.items()
-        }
+    groups, num_draws, input_dims = None, 1, num_dims
+    if conditions is not None:
+        # One draw per condition becomes a single draw of shape (num_conditions, 1, num_variables)
+        if estimates.ndim == 2:
+            estimates = estimates[:, None]
+        if targets.ndim != 2 or not estimates.shape[0] == targets.shape[0] == conditions.shape[0]:
+            raise ShapeError(
+                f"The joint C2ST appends conditions[i] to the draws estimates[i] and the true parameters targets[i], "
+                f"so targets must have shape (num_conditions, num_variables) and all three the same number of "
+                f"conditions (1st dim). Found: estimates shape {estimates.shape}, targets shape {targets.shape}, "
+                f"conditions shape {conditions.shape}."
+            )
 
-    if return_metric_only and not conformal and num_permutations == 0:
-        return results["score"]
+        if summary_network is None:
+            if conditions.ndim != 2:
+                raise ShapeError(
+                    f"Without a summary_network, every condition must be a flat vector, i.e. conditions must have "
+                    f"shape (num_conditions, num_condition_variables), but found shape {conditions.shape}."
+                )
+            input_dims += conditions.shape[1]
+            if standardize:
+                # Every condition appears once per sample, equally often, so this equals pooled standardization
+                conditions = _standardize(conditions)
+        else:
+            summary_shape = summary_network.compute_output_shape((1, *conditions.shape[1:]))
+            if len(summary_shape) != 2:
+                raise ShapeError(
+                    f"The summary_network must output a flat vector for every condition, but its output for a "
+                    f"batch of shape (1, *{conditions.shape[1:]}) has shape {tuple(summary_shape)}."
+                )
+            input_dims += summary_shape[-1]
 
-    if not return_metric_only:
-        results["classifiers"] = [fold["classifier"] for fold in folds]
-        results["histories"] = [fold["history"] for fold in folds]
+        num_draws = estimates.shape[1]
+        condition_ids = np.arange(conditions.shape[0])
+        groups = np.r_[np.repeat(condition_ids, num_draws), condition_ids]
+        estimates = estimates.reshape(-1, num_dims)
+        conditions = np.asarray(conditions, dtype=keras.config.floatx())
+    elif estimates.shape[0] != targets.shape[0]:
+        logging.warning(
+            f"Found {estimates.shape[0]} estimates but {targets.shape[0]} targets. The classifier is trained with "
+            "class weights to compensate, but the classification metric is still dominated by the ratio of the two "
+            "sample sizes. Prefer the AUC and the conformal test, which account for unequal sample sizes.",
+        )
 
-    return results
+    params = np.r_[estimates, targets]
+    labels = np.r_[np.zeros((estimates.shape[0],)), np.ones((targets.shape[0],))]
+    if standardize:
+        params = _standardize(params)
+    return params, labels, groups, conditions, num_draws, input_dims
+
+
+def _standardize(data: np.ndarray) -> np.ndarray:
+    """Standardize every column, leaving constant columns unscaled."""
+    std = np.std(data, axis=0)
+    return (data - np.mean(data, axis=0)) / np.where(std == 0, 1.0, std)
+
+
+def _conformal_results(folds: list[dict], rng: np.random.Generator) -> dict:
+    """
+    Conformal test of every split, with the p-values combined over the splits. Skipped with a warning if a split
+    holds out too few samples or conditions.
+    """
+    statistics, p_values, held_out_sizes = [], [], []
+    for fold in folds:
+        target_scores, estimate_scores = _split_by_label(fold)
+        score_groups = None if fold["groups"] is None else _split_by_label(fold, "groups")
+        try:
+            statistic, p_value = conformal_test(target_scores, estimate_scores, rng, groups=score_groups)
+        except ValueError as error:
+            logging.warning(f"Skipping the conformal test: {error} Consider reducing cross_validation_splits.")
+            return {}
+        statistics.append(statistic)
+        p_values.append(p_value)
+        held_out_sizes.append(min(len(target_scores), len(estimate_scores)))
+
+    if min(held_out_sizes) < 30:
+        logging.warning(
+            f"The conformal test is only asymptotically valid and its normal approximation needs many "
+            f"held-out samples from both distributions, but only {min(held_out_sizes)} samples of one "
+            f"distribution are used. Consider passing more samples or reducing cross_validation_splits.",
+        )
+
+    return {
+        "conformal_statistic": np.mean(statistics),
+        "conformal_statistics": statistics,
+        "conformal_p_value": combine_p_values(p_values),
+        "conformal_p_values": p_values,
+    }
+
+
+def _sbc_results(folds: list[dict], num_draws: int, rng: np.random.Generator) -> dict:
+    """
+    SBC with the classifier as test quantity. Ranks are exactly uniform under the null within a split,
+    but may depend on each other across splits, so the p-values of the splits are combined.
+    """
+    log_gammas, p_values = [], []
+    for fold in folds:
+        ranks = sbc_ranks(*_split_by_label(fold), *_split_by_label(fold, "groups"), rng)
+        log_gamma, p_value = log_gamma_test(ranks, num_draws, rng=rng)
+        log_gammas.append(float(log_gamma))
+        p_values.append(float(p_value))
+
+    return {
+        "sbc_log_gamma": np.mean(log_gammas),
+        "sbc_log_gammas": log_gammas,
+        "sbc_p_value": combine_p_values(p_values),
+        "sbc_p_values": p_values,
+    }
+
+
+def _permutation_p_values(results: dict, labels: np.ndarray, num_permutations: int, split_kwargs: dict) -> dict:
+    """
+    Permutation p-values of the classification metric, the regression statistic and the AUC. Under the null,
+    the pooled labels are exchangeable (within each condition), so re-running the whole procedure on permuted
+    labels samples from the null distribution of the statistics.
+    """
+    # Statistics of interest, mapped such that larger values indicate a larger discrepancy
+    test_statistics = {
+        "score": lambda summary: summary["score"],
+        "regression_statistic": lambda summary: summary["regression_statistic"],
+        "auc": lambda summary: abs(summary["auc"] - 0.5),
+    }
+
+    null_statistics = {key: [] for key in test_statistics}
+    for _ in range(num_permutations):
+        permuted = _permute_labels(labels, split_kwargs["groups"], split_kwargs["rng"])
+        summary = summarize(fit_splits(split_labels=permuted, **split_kwargs))
+        for key, statistic in test_statistics.items():
+            null_statistics[key].append(statistic(summary))
+
+    return {
+        key: (1 + np.sum(np.array(null_statistics[key]) >= statistic(results))) / (num_permutations + 1)
+        for key, statistic in test_statistics.items()
+    }
 
 
 def build_classifier(
@@ -293,9 +368,13 @@ def build_classifier(
     learning_rate: float | keras.optimizers.schedules.LearningRateSchedule,
     seed_generator: keras.random.SeedGenerator,
     summary_network: keras.Layer | None = None,
-    input_shapes: tuple[tuple, tuple] | None = None,
+    conditions: np.ndarray | None = None,
+    num_parameters: int | None = None,
 ) -> keras.Model:
-    """Build a freshly initialized classifier, optionally with a summary network for the conditions."""
+    """
+    Build a freshly initialized classifier. With conditions, it takes the parameters and the index of their condition,
+    looks the condition up and optionally summarizes it with a copy of the summary network.
+    """
     if classifier is None:
         mlp_kwargs = dict(mlp_kwargs)
         initializer = mlp_kwargs.pop("kernel_initializer", "he_normal")
@@ -309,7 +388,7 @@ def build_classifier(
                 kernel_initializer=keras.initializers.GlorotUniform(seed=seed_generator),
             ),
         ]
-        model = keras.Sequential(layers) if summary_network is None else layers
+        model = keras.Sequential(layers) if conditions is None else layers
     elif isinstance(classifier, keras.Model):
         # Cloning keeps the compile configuration, but re-initializes the weights
         model = keras.models.clone_model(classifier)
@@ -329,15 +408,18 @@ def build_classifier(
             raise ValueError("A summary_network can only be trained jointly with a Keras classifier.")
         return model
 
-    if summary_network is not None:
-        # Copy of the summary network, trained jointly with the classifier on (theta, summary(x))
-        summary_network = summary_network.__class__.from_config(summary_network.get_config())
-        parameters, conditions = keras.Input(input_shapes[0]), keras.Input(input_shapes[1])
-        outputs = keras.layers.Concatenate(axis=-1)([parameters, summary_network(conditions)])
+    if conditions is not None:
+        parameters, indices = keras.Input((num_parameters,)), keras.Input((), dtype="int32")
+        observations = _ConditionLookup(conditions)(indices)
+        if summary_network is not None:
+            # Copy of the summary network, trained jointly with the classifier on (theta, summary(x))
+            summary_network = summary_network.__class__.from_config(summary_network.get_config())
+            observations = summary_network(observations)
+        outputs = keras.layers.Concatenate(axis=-1)([parameters, observations])
         # The default layers are applied one by one, so the final sigmoid unit stays visible to _predict_scores
         for layer in model if isinstance(model, list) else [model]:
             outputs = layer(outputs)
-        model = keras.Model([parameters, conditions], outputs)
+        model = keras.Model([parameters, indices], outputs)
 
     if not model.compiled:
         model.compile(
@@ -353,6 +435,7 @@ def fit_splits(
     *,
     data: np.ndarray | tuple[np.ndarray, np.ndarray],
     split_labels: np.ndarray,
+    conditions: np.ndarray | None,
     classifier: keras.Model | Callable[[], keras.Model] | None,
     summary_network: keras.Layer | None,
     mlp_widths: Sequence[int],
@@ -368,11 +451,21 @@ def fit_splits(
     early_stopping_split: float,
     rng: np.random.Generator,
     seed_generator: keras.random.SeedGenerator,
-    paired: bool = False,
+    groups: np.ndarray | None = None,
+    num_training_draws: int | None = None,
 ) -> list[dict]:
-    """Train one classifier per split and collect its held-out scores."""
+    """
+    Train one classifier per split and collect its held-out scores. With conditions, ``data`` holds the parameters
+    and the index of the condition of every sample, which the classifier looks up in ``conditions``.
+    """
     folds = []
-    for train_idx, val_idx in _make_splits(split_labels, cross_validation_splits, validation_split, rng, paired):
+    trainable = None if num_training_draws is None else _training_rows(split_labels, groups, num_training_draws)
+    splits = _make_splits(
+        split_labels, cross_validation_splits, validation_split, rng, groups, early_stopping_split, trainable
+    )
+    for train_idx, val_idx in splits:
+        # Held-out rows in random order, so no classifier sees all estimates before the targets
+        val_idx = rng.permutation(val_idx)
         data_train, data_val = (
             keras.tree.map_structure(lambda array: array[idx], data) for idx in (train_idx, val_idx)
         )
@@ -394,12 +487,27 @@ def fit_splits(
             alpha=0.0,
         )
 
-        input_shapes = tuple(array.shape[1:] for array in data) if summary_network is not None else None
+        num_parameters = data[0].shape[1] if conditions is not None else None
         model = build_classifier(
-            classifier, mlp_widths, mlp_kwargs, metric, learning_rate, seed_generator, summary_network, input_shapes
+            classifier,
+            mlp_widths,
+            mlp_kwargs,
+            metric,
+            learning_rate,
+            seed_generator,
+            summary_network,
+            conditions,
+            num_parameters,
         )
         if _is_sklearn_classifier(model):
-            model.fit(data_train, labels_train)
+            if conditions is not None:
+                # shortcut: scikit-learn needs flat inputs, so every sample gets a copy of its condition;
+                # use a Keras classifier, which looks the conditions up by index, if they are large
+                data_train, data_val = (np.c_[params, conditions[index]] for params, index in (data_train, data_val))
+            # Training rows in random order: the order of _make_splits serves Keras' early stopping split, and
+            # classifiers like TabPFN may depend on the order of their training rows
+            order = rng.permutation(len(labels_train))
+            model.fit(data_train[order], labels_train[order])
             # Column of the target class (label 1)
             predictions = model.predict_proba(data_val)[:, list(model.classes_).index(1)]
             evaluation = keras.metrics.get("binary_accuracy" if metric == "accuracy" else metric)
@@ -410,6 +518,7 @@ def fit_splits(
                     "predictions": predictions,
                     "ranking_scores": predictions,
                     "labels": labels_val,
+                    "groups": None if groups is None else groups[val_idx],
                     "history": None,
                     "classifier": model,
                 }
@@ -461,6 +570,7 @@ def fit_splits(
                 "predictions": expit(ranking_scores),
                 "ranking_scores": ranking_scores,
                 "labels": labels_val,
+                "groups": None if groups is None else groups[val_idx],
                 "prior": 0.5,
                 "history": history.history,
                 "classifier": model,
@@ -476,17 +586,38 @@ def summarize(folds: list[dict]) -> dict:
     return {
         "score": max(mean_score, 1 - mean_score),
         "scores": scores,
-        "regression_statistic": np.mean([regression_statistic(fold["predictions"], fold["labels"], fold.get("prior")) for fold in folds]),
+        "regression_statistic": np.mean(
+            [regression_statistic(fold["predictions"], fold["labels"], fold.get("prior")) for fold in folds]
+        ),
         "auc": np.mean([area_under_the_curve(*_split_by_label(fold)) for fold in folds]),
     }
 
 
-def _permute_labels(labels: np.ndarray, paired: bool, rng: np.random.Generator) -> np.ndarray:
-    """Labels under the null: a permutation, or random swaps within pairs that share a condition."""
-    if not paired:
+def _training_rows(labels: np.ndarray, groups: np.ndarray, num_training_draws: int) -> np.ndarray:
+    """
+    Mask of the targets and the first ``num_training_draws`` estimates of every condition. It depends on the labels
+    only, not on which rows held the estimates originally, so that it stays valid for permuted labels.
+    """
+    estimates = np.where(labels == 0)[0]
+    estimates = estimates[np.argsort(groups[estimates], kind="stable")]
+    # position of every estimate among the estimates of its condition, in row order
+    sorted_groups = groups[estimates]
+    position = np.arange(len(estimates)) - np.searchsorted(sorted_groups, sorted_groups, side="left")
+    mask = labels == 1
+    mask[estimates[position < num_training_draws]] = True
+    return mask
+
+
+def _permute_labels(labels: np.ndarray, groups: np.ndarray | None, rng: np.random.Generator) -> np.ndarray:
+    """Labels under the null: a permutation, or a permutation within the samples that share a condition."""
+    if groups is None:
         return rng.permutation(labels)
-    swap = rng.random(len(labels) // 2) < 0.5
-    return np.r_[swap, ~swap].astype(labels.dtype)
+    # Both orders list the samples group by group, so labels[shuffled] only moves labels within a group
+    order = np.argsort(groups, kind="stable")
+    shuffled = np.lexsort((rng.random(len(labels)), groups))
+    permuted = np.empty_like(labels)
+    permuted[order] = labels[shuffled]
+    return permuted
 
 
 def _make_splits(
@@ -494,25 +625,46 @@ def _make_splits(
     cross_validation_splits: int,
     validation_split: float,
     rng: np.random.Generator,
-    paired: bool = False,
+    groups: np.ndarray | None = None,
+    early_stopping_split: float = 0.0,
+    trainable: np.ndarray | None = None,
 ) -> list[tuple]:
-    """Stratified cross-validation or hold-out splits of the pooled samples."""
-    if paired:
-        # Rows i and i + num_pairs share a condition. Splitting them apart leaks the label of the held-out row.
-        num_pairs = len(labels) // 2
-        pairs = rng.permutation(num_pairs)
+    """
+    Stratified cross-validation or hold-out splits of the pooled samples, keeping groups together. With groups,
+    only rows in the ``trainable`` mask are used for training.
+    """
+    # Every split needs held-out samples of both distributions, so of at least one condition
+    if groups is not None:
+        num_units, unit = len(np.unique(groups)), "conditions"
+    else:
+        num_units, unit = int(np.min(np.bincount(labels.astype(int), minlength=2))), "samples of each distribution"
+    if num_units < max(2, cross_validation_splits):
+        raise ValueError(
+            f"cross_validation_splits={cross_validation_splits} needs at least {max(2, cross_validation_splits)} "
+            f"{unit}, but found {num_units}. Pass more samples or reduce cross_validation_splits."
+        )
+
+    if groups is not None:
+        # Samples sharing a condition are split as a whole. Splitting them apart leaks the held-out labels.
+        group_ids = rng.permutation(np.unique(groups))
         if cross_validation_splits > 1:
-            validation_pairs = np.array_split(pairs, cross_validation_splits)
+            validation_groups = np.array_split(group_ids, cross_validation_splits)
         else:
-            validation_pairs = [pairs[: max(1, int(round(num_pairs * validation_split)))]]
+            validation_groups = [group_ids[: max(1, int(round(len(group_ids) * validation_split)))]]
 
         splits = []
-        for val_pairs in validation_pairs:
-            train_pairs = rng.permutation(np.setdiff1d(pairs, val_pairs))
-            # partners stay adjacent, so the early stopping split of keras separates at most one pair
-            splits.append(
-                (np.c_[train_pairs, train_pairs + num_pairs].ravel(), np.r_[val_pairs, val_pairs + num_pairs])
-            )
+        for val_groups in validation_groups:
+            is_val = np.isin(groups, val_groups)
+            train_idx = np.where(~is_val if trainable is None else ~is_val & trainable)[0]
+            position = rng.permutation(groups.max() + 1)
+            train_idx = train_idx[np.argsort(position[groups[train_idx]], kind="stable")]
+            # keras takes the last rows for early stopping: keep whole groups there, so it separates at most one
+            # group from its training rows, and shuffle all rows before them, so batches mix conditions
+            num_train = len(train_idx) - int(np.ceil(len(train_idx) * early_stopping_split))
+            if num_train < len(train_idx):
+                num_train = np.argmax(groups[train_idx] == groups[train_idx[num_train]])
+            train_idx = np.r_[rng.permutation(train_idx[:num_train]), train_idx[num_train:]]
+            splits.append((train_idx, np.where(is_val)[0]))
         return splits
 
     # Permute indices of each class separately to ensure stratification
@@ -535,6 +687,25 @@ def _make_splits(
         # selecting the validation split used for early stopping
         splits.append((rng.permutation(np.where(mask)[0]), val_idx))
     return splits
+
+
+class _ConditionLookup(keras.layers.Layer):
+    """Look up the conditions of a batch by index, so every condition is stored once, not once per sample."""
+
+    def __init__(self, conditions: np.ndarray, **kwargs):
+        super().__init__(**kwargs)
+        self.conditions = self.add_weight(
+            shape=conditions.shape,
+            initializer=lambda shape, dtype=None: conditions,
+            trainable=False,
+            name="conditions",
+        )
+
+    def call(self, indices):
+        return keras.ops.take(self.conditions, indices, axis=0)
+
+    def compute_output_shape(self, input_shape):
+        return (*input_shape, *self.conditions.shape[1:])
 
 
 def _seed_initializer(
@@ -590,73 +761,6 @@ def _predict_scores(model: keras.Model, inputs: np.ndarray) -> np.ndarray:
     return logit(probabilities)
 
 
-def _split_by_label(fold: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    """Held-out ranking scores of the target samples (label 1) and of the estimates (label 0)."""
-    return fold["ranking_scores"][fold["labels"] == 1], fold["ranking_scores"][fold["labels"] == 0]
-
-
-def regression_statistic(scores: np.ndarray, labels: np.ndarray, prior: float | None = None) -> float:
-    """
-    Global regression statistic ``mean((m(x) - pi)^2)`` of Kim et al. (2019). The class prior ``pi`` defaults
-    to the label frequency and must be 0.5 for classifiers trained with balancing class weights.
-    """
-    return np.mean((scores - (np.mean(labels) if prior is None else prior)) ** 2)
-
-
-def area_under_the_curve(target_scores: np.ndarray, estimate_scores: np.ndarray) -> float:
-    """Area under the ROC curve ``P(s_tar > s_est) + P(s_tar = s_est) / 2`` via mid-ranks."""
-    num_targets, num_estimates = len(target_scores), len(estimate_scores)
-    ranks = rankdata(np.concatenate([target_scores, estimate_scores]))
-    u_statistic = ranks[:num_targets].sum() - num_targets * (num_targets + 1) / 2
-    return u_statistic / (num_targets * num_estimates)
-
-
-def conformal_test(
-    target_scores: np.ndarray,
-    estimate_scores: np.ndarray,
-    seed: int | np.random.Generator | None = None,
-    paired: bool = False,
-) -> tuple[float, float]:
-    """
-    Budget-matched conformal ("multiple") test of Bansal et al. (2026): one conformal p-value per
-    estimate against the target scores as calibration set, whose average is standardized to be
-    asymptotically standard normal under the null. Returns the test statistic and its one-sided
-    p-value; large statistics and small p-values indicate a difference.
-
-    If ``paired``, ``target_scores[i]`` and ``estimate_scores[i]`` share a condition (joint C2ST) and
-    are dependent, so the variance is estimated from the paired differences instead.
-    """
-    rng = np.random.default_rng(seed)
-    num_calibration, num_test = len(target_scores), len(estimate_scores)
-    if num_calibration < 2 or num_test < 2:
-        raise ValueError(
-            f"The conformal test needs at least 2 held-out samples per distribution, but found "
-            f"{num_calibration} target and {num_test} estimate samples."
-        )
-
-    # Conformal p-value of each estimate, with uniform tie-breaking
-    calibration = np.sort(target_scores)
-    num_below = np.searchsorted(calibration, estimate_scores, side="left")
-    num_equal = np.searchsorted(calibration, estimate_scores, side="right") - num_below
-    tie_breaks = rng.uniform(size=num_test)
-    conformal_p_values = (num_below + tie_breaks * num_equal) / num_calibration
-
-    # Variance of the average p-value, which is a two-sample U-statistic: the mid-rank of each calibration
-    # score within the test scores contributes its empirical variance, the test scores contribute the
-    # variance 1/12 of the uniform p-values under the null.
-    test_sorted = np.sort(estimate_scores)
-    cdf = np.searchsorted(test_sorted, target_scores, side="right") / num_test
-    cdf_left = np.searchsorted(test_sorted, target_scores, side="left") / num_test
-    if paired:
-        if num_calibration != num_test:
-            raise ValueError(
-                f"The paired conformal test needs equally many target and estimate scores, "
-                f"but found {num_calibration} and {num_test}."
-            )
-        # The scores of a pair are dependent: use the variance of the paired differences of both projections
-        variance = max(np.var((cdf + cdf_left) / 2 - conformal_p_values, ddof=1), np.finfo(float).tiny)
-    else:
-        variance = np.var((cdf + cdf_left) / 2, ddof=1) + num_calibration / (12 * num_test)
-
-    statistic = (0.5 - np.mean(conformal_p_values)) / np.sqrt(variance / num_calibration)
-    return statistic, norm.sf(statistic)
+def _split_by_label(fold: Mapping[str, np.ndarray], key: str = "ranking_scores") -> tuple[np.ndarray, np.ndarray]:
+    """Held-out values (by default ranking scores) of the target samples (label 1) and of the estimates (label 0)."""
+    return fold[key][fold["labels"] == 1], fold[key][fold["labels"] == 0]

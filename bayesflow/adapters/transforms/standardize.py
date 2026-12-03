@@ -61,10 +61,10 @@ class Standardize(ElementwiseTransform):
 
     def log_det_jac(self, data: Tensor, inverse: bool = False, **kwargs) -> Tensor:
         _, std = self._mean_std(data)
-        # Unlike forward/inverse, the Jacobian reduction must account for
-        # every transformed element, so expand the broadcast here.
+        # Unlike forward/inverse, the Jacobian needs one contribution per
+        # transformed element, so expand the broadcast here.
         std = ops.broadcast_to(std, ops.shape(data))
         ldj = -ops.log(ops.abs(std))
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return ldj

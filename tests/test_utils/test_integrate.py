@@ -145,6 +145,36 @@ def test_analytical_backward_integration(method, atol):
     np.testing.assert_allclose(keras.ops.convert_to_numpy(result_adaptive), analytical_result, atol=atol, rtol=0.1)
 
 
+@pytest.fixture
+def float64():
+    floatx = keras.config.floatx()
+    keras.config.set_floatx("float64")
+    if keras.config.backend() == "jax":
+        import jax
+
+        x64 = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+    yield
+    keras.config.set_floatx(floatx)
+    if keras.config.backend() == "jax":
+        jax.config.update("jax_enable_x64", x64)
+
+
+@pytest.mark.cpu_fallback_on_mps
+@pytest.mark.parametrize("method", ["rk45", "tsit5"])
+def test_fifth_order_step_is_exact_for_quartic(method, float64):
+    """A 5th-order step solves x' = 1, y' = 5 x^4 exactly. The stages get x from the rows of the Butcher
+    tableau, so this checks the tableau to float64 precision."""
+
+    def fn(t, x, y):
+        return {"x": keras.ops.ones_like(x), "y": 5.0 * x**4}
+
+    state = {"x": keras.ops.zeros(1), "y": keras.ops.zeros(1)}
+    result = integrate(fn, state, start_time=0.0, stop_time=1.0, steps=1, method=method)["y"]
+    assert keras.ops.dtype(result) == "float64"
+    np.testing.assert_allclose(keras.ops.convert_to_numpy(result), 1.0, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize(
     "method,use_adapt",
     [

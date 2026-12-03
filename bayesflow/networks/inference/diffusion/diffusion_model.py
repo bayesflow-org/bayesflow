@@ -156,6 +156,7 @@ class DiffusionModel(InferenceNetwork):
         # Calculate the noise level
         log_snr_t = self.noise_schedule.log_snr(t, training=noise_schedule_training_stage)
         log_snr_t = expand_right_as(log_snr_t, x)
+        log_snr_t = ops.broadcast_to(log_snr_t, ops.shape(x)[:-1] + (1,))
 
         alpha_t, sigma_t = self.noise_schedule.get_alpha_sigma(log_snr_t=log_snr_t)
         weights_for_snr = self.noise_schedule.weights_for_snr(log_snr_t=log_snr_t, loss_type=self._loss_type)
@@ -200,8 +201,8 @@ class DiffusionModel(InferenceNetwork):
                 raise ValueError(f"Unknown loss type: {self._loss_type}")
 
         error = self.mask_handler.maybe_apply(error, masks.fixed_target_mask)
-        weights_for_snr = ops.reshape(weights_for_snr, (ops.shape(x)[0],))
-        loss = weights_for_snr * ops.mean(error, axis=tuple(range(1, ops.ndim(error))))
+        weights_for_snr = ops.squeeze(weights_for_snr, axis=-1)
+        loss = weights_for_snr * ops.mean(error, axis=-1)
         loss = weighted_mean(loss, sample_weight)
 
         return {"loss": loss}

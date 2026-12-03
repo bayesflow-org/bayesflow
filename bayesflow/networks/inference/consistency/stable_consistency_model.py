@@ -277,6 +277,8 @@ class StableConsistencyModel(InferenceNetwork):
         training: bool,
         subnet_kwargs: dict,
     ) -> Tensor:
+        t = expand_right_as(ops.convert_to_tensor(t, dtype=ops.dtype(x)), x)
+        t = ops.broadcast_to(t, ops.shape(x)[:-1] + (1,))
         subnet_out = self.subnet((x / self.sigma, t, conditions), training=training, **subnet_kwargs)
         f = self.subnet_projector(subnet_out)
         out = ops.cos(t) * x - ops.sin(t) * self.sigma * f
@@ -317,6 +319,7 @@ class StableConsistencyModel(InferenceNetwork):
         dxtdt = self.mask_handler.maybe_apply(dxtdt, masks.fixed_target_mask)
 
         def f_teacher(x, t):
+            t = ops.broadcast_to(t, ops.shape(x)[:-1] + (1,))
             o = self.subnet((x, t, conditions), training=training, **subnet_kwargs)
             return self.subnet_projector(o)
 
@@ -331,8 +334,7 @@ class StableConsistencyModel(InferenceNetwork):
         cos_sin_dFdt = ops.stop_gradient(cos_sin_dFdt)
 
         # calculate output of the network
-        subnet_out = self.subnet((xt / self.sigma, t, conditions), training=training, **subnet_kwargs)
-        student_out = self.subnet_projector(subnet_out)
+        student_out = f_teacher(xt / self.sigma, t)
 
         # calculate the tangent
         g = -(ops.cos(t) ** 2) * (self.sigma * teacher_output - dxtdt) - self.r_scale * (
@@ -351,19 +353,20 @@ class StableConsistencyModel(InferenceNetwork):
 
         # the mean over dimensions is the ||.||^2 / D of [1]
         loss = ops.mean(
-            ops.reshape(
-                self.mask_handler.maybe_apply((student_out - teacher_output - g) ** 2, masks.fixed_target_mask),
-                (ops.shape(teacher_output)[0], -1),
-            ),
+            self.mask_handler.maybe_apply((student_out - teacher_output - g) ** 2, masks.fixed_target_mask),
             axis=-1,
         )
+        w = expand_right_as(w, loss)
         loss = ops.exp(w) * loss - w
         if masks.fixed_target_mask is not None:
-            active = ops.any(
-                ops.cast(ops.reshape(masks.fixed_target_mask, (ops.shape(x)[0], -1)), "bool"),
-                axis=-1,
+            active = ops.any(ops.cast(ops.broadcast_to(masks.fixed_target_mask, ops.shape(x)), "bool"), axis=-1)
+            weight_shape = () if sample_weight is None else sample_weight.shape
+            reduce_axes = tuple(
+                axis for axis in range(1, ops.ndim(active)) if axis >= len(weight_shape) or weight_shape[axis] == 1
             )
-            # an all-fixed example contributes neither residual nor ``-w`` term
+            if reduce_axes:
+                # All-fixed status follows the granularity of the sample weights.
+                active = ops.any(active, axis=reduce_axes, keepdims=True)
             loss = loss * ops.cast(active, ops.dtype(loss))
         loss = weighted_mean(loss, sample_weight)
 

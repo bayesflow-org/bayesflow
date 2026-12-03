@@ -19,6 +19,7 @@ def bootstrap_comparison(
     reference_samples: np.ndarray,
     comparison_fn: Callable[[Tensor, Tensor], Tensor],
     num_null_samples: int = 100,
+    rng: np.random.Generator | int = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Computes the distance between observed and reference samples and generates a distribution of null sample
     distances by bootstrapping for hypothesis testing.
@@ -33,6 +34,8 @@ def bootstrap_comparison(
         Function to compute the distance metric.
     num_null_samples : int
         Number of null samples to generate for hypothesis testing. Default is 100.
+    rng : np.random.Generator or int, optional
+        Random generator or seed for the bootstrap.
 
     Returns
     -------
@@ -44,7 +47,7 @@ def bootstrap_comparison(
     Raises
     ------
     ValueError
-        - If the number of number of observed samples exceeds the number of reference samples
+        - If the number of observed samples exceeds the number of reference samples
         - If the shapes of observed and reference samples do not match on dimensions besides the first one.
     """
     observed_samples = np.asarray(observed_samples)
@@ -69,9 +72,10 @@ def bootstrap_comparison(
     if distance_observed.ndim != 0:
         raise ValueError(f"Expected comparison_fn to return a scalar, but got shape {distance_observed.shape}.")
 
+    rng = np.random.default_rng(rng)
     distance_null_samples = np.empty(num_null_samples, dtype=distance_observed.dtype)
     for i in range(num_null_samples):
-        bootstrap_indices = np.random.randint(num_reference, size=num_observed)
+        bootstrap_indices = rng.integers(num_reference, size=num_observed)
         bootstrap_samples = keras.ops.take(reference_samples, bootstrap_indices, axis=0)
         distance_null = comparison_fn(bootstrap_samples, reference_samples)
         distance_null_samples[i] = keras.ops.convert_to_numpy(distance_null)
@@ -85,7 +89,7 @@ def summary_space_comparison(
     estimator: BasicEstimator,
     num_null_samples: int = 100,
     comparison_fn: Callable = maximum_mean_discrepancy,
-    **kwargs,
+    rng: np.random.Generator | int = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Computes the distance between observed and reference data in the summary space and
     generates a distribution of distance values under the null hypothesis to assess model misspecification.
@@ -111,8 +115,8 @@ def summary_space_comparison(
         Number of null samples to generate for hypothesis testing. Default is 100.
     comparison_fn : Callable, optional
         Distance function to compare the data in the summary space.
-    **kwargs : dict
-        Additional keyword arguments for the adapter and sampling process.
+    rng : np.random.Generator or int, optional
+        Random generator or seed for the bootstrap.
 
     Returns
     -------
@@ -150,6 +154,7 @@ def summary_space_comparison(
         reference_samples=reference_summaries,
         comparison_fn=comparison_fn,
         num_null_samples=num_null_samples,
+        rng=rng,
     )
 
     return distance_observed, distance_null

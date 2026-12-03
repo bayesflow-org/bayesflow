@@ -30,7 +30,7 @@ def pointwise_ecdf_bands(
     num_points      : int, optional, default: None
         The number of evaluation points on the interval (0, 1). Defaults to `num_points = num_estimates` if
         not explicitly specified. Correspond to `K` in the paper above.
-    confidence      : float in (0, 1), optional, default: 0.95
+    confidence      : float in (0, 1), optional, default: 0.99
         The confidence level, `confidence = 1 - alpha` specifies the width of the confidence interval.
     min_point       : float, optional, default: 1e-5
         Lower bound of the interval for which the confidence bands are computed.

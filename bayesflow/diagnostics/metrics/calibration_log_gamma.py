@@ -14,6 +14,7 @@ def calibration_log_gamma(
     test_quantities: dict[str, Callable] = None,
     num_null_draws: int = 1000,
     quantile: float = 0.05,
+    rng: np.random.Generator | int = None,
 ):
     """
     Compute the log gamma discrepancy statistic to test posterior calibration,
@@ -54,9 +55,14 @@ def calibration_log_gamma(
         ``(batch_size,)``.
         The functions do not have to deal with an additional
         sample dimension, as appropriate reshaping is done internally.
-    quantile : float in (0, 1), optional, default 0.05
+    num_null_draws : int, default 1000
+        Number of gamma values simulated under uniformity of ranks to form the null distribution.
+        Sets the resolution ``1 / (num_null_draws + 1)`` of the p-values.
+    quantile : float in (0, 1), default 0.05
         The quantile from the null distribution to be used as a threshold.
         A lower quantile increases sensitivity to deviations from uniformity.
+    rng : np.random.Generator or int, optional (default = None)
+        Random generator or seed for simulating the null distribution.
 
     Returns
     -------
@@ -65,6 +71,8 @@ def calibration_log_gamma(
 
         - "values" : float or np.ndarray
             The log gamma values per variable
+        - "p_values" : np.ndarray
+            Monte Carlo p-values per variable, ``(1 + #{null <= gamma}) / (1 + num_null_draws)``.
         - "metric_name" : str
             The name of the metric ("Log Gamma").
         - "variable_names" : str
@@ -99,18 +107,21 @@ def calibration_log_gamma(
     ranks = np.sum(samples["estimates"] < samples["targets"][:, None], axis=1)
 
     # null distribution and threshold
-    null_distribution = gamma_null_distribution(num_ranks, num_post_draws, num_null_draws)
+    null_distribution = gamma_null_distribution(num_ranks, num_post_draws, num_null_draws, rng=rng)
     null_quantile = np.quantile(null_distribution, quantile)
 
     # compute log gamma for each parameter
     log_gammas = np.empty(ranks.shape[-1])
+    p_values = np.empty(ranks.shape[-1])
 
     for i in range(ranks.shape[-1]):
         gamma = gamma_discrepancy(ranks[:, i], num_post_draws=num_post_draws)
         log_gammas[i] = np.log(gamma / null_quantile)
+        p_values[i] = (1 + np.sum(null_distribution <= gamma)) / (1 + num_null_draws)
 
     output = {
         "values": log_gammas,
+        "p_values": p_values,
         "metric_name": "Log Gamma",
         "variable_names": samples["estimates"].variable_names,
     }
@@ -118,7 +129,12 @@ def calibration_log_gamma(
     return output
 
 
-def gamma_null_distribution(num_ranks: int, num_post_draws: int = 1000, num_null_draws: int = 1000) -> np.ndarray:
+def gamma_null_distribution(
+    num_ranks: int,
+    num_post_draws: int = 1000,
+    num_null_draws: int = 1000,
+    rng: np.random.Generator | int = None,
+) -> np.ndarray:
     """
     Computes the distribution of expected gamma values under uniformity of ranks.
 
@@ -126,22 +142,25 @@ def gamma_null_distribution(num_ranks: int, num_post_draws: int = 1000, num_null
     ----------
     num_ranks : int
         Number of ranks to use for each gamma.
-    num_post_draws : int, optional, default 1000
+    num_post_draws : int, default 1000
         Number of posterior draws that were used to calculate the rank distribution.
-    num_null_draws : int, optional, default 1000
+    num_null_draws : int, default 1000
         Number of returned gamma values under uniformity of ranks.
+    rng : np.random.Generator or int, optional (default = None)
+        Random generator or seed.
 
     Returns
     -------
     result : np.ndarray
         Array of shape (num_null_draws,) containing gamma values under uniformity of ranks.
     """
+    rng = np.random.default_rng(rng)
     z_i = np.arange(1, num_post_draws + 2) / (num_post_draws + 1)
     gamma = np.empty(num_null_draws)
 
     # loop non-vectorized to reduce memory footprint
     for i in range(num_null_draws):
-        u = np.random.uniform(size=num_ranks)
+        u = rng.uniform(size=num_ranks)
         F_z = np.mean(u[:, None] < z_i, axis=0)
         bin_1 = binom.cdf(num_ranks * F_z, num_ranks, z_i)
         bin_2 = 1 - binom.cdf(num_ranks * F_z - 1, num_ranks, z_i)

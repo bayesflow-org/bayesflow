@@ -12,6 +12,7 @@ def simultaneous_ecdf_bands(
     confidence: float = 0.95,
     eps: float = 1e-5,
     max_num_points: int = 1000,
+    rng: np.random.Generator | int = None,
 ) -> Sequence:
     """Computes the simultaneous ECDF bands through simulation according to
     the algorithm described in Section 2.2 of
@@ -41,6 +42,8 @@ def simultaneous_ecdf_bands(
         to avoid edge artefacts. No need to touch this.
     max_num_points  : int, optional, default: 1000
         Upper bound on `num_points`. Saves computation time when `num_estimates` is large.
+    rng             : np.random.Generator or int, optional, default: None
+        Random generator or seed for the simulated uniform samples.
 
     Returns
     -------
@@ -60,7 +63,7 @@ def simultaneous_ecdf_bands(
     z = np.linspace(0 + eps, 1 - eps, K)
 
     # Simulate M samples of size N
-    u = np.random.uniform(size=(M, N))
+    u = np.random.default_rng(rng).uniform(size=(M, N))
 
     # Compute minimal coverage probabilities
     gammas = minimal_coverage_probs(z, u)

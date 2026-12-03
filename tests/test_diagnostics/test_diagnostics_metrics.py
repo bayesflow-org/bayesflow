@@ -319,6 +319,11 @@ def test_classifier_two_sample_test_statistics():
     assert regression_statistic(np.full(1000, 0.5), labels) == pytest.approx(0.0)
     assert regression_statistic(labels, labels) == pytest.approx(0.25)
 
+    # a classifier trained with balancing class weights predicts 0.5 under the null, whatever the class sizes
+    unbalanced = np.r_[np.zeros(750), np.ones(250)]
+    assert regression_statistic(np.full(1000, 0.5), unbalanced, prior=0.5) == pytest.approx(0.0)
+    assert regression_statistic(np.full(1000, 0.25), unbalanced) == pytest.approx(0.0)
+
     # the ranking scores are the pre-sigmoid log-odds when the classifier ends in a dense sigmoid unit,
     # so they stay distinct where the float32 probabilities saturate to 1
     model = keras.Sequential([keras.layers.Dense(1, activation="sigmoid")])
@@ -365,6 +370,19 @@ def test_classifier_two_sample_test_statistics():
     assert rejection_rate(0.0, 200) < 0.12
     # ... and powerful if they do not
     assert rejection_rate(1.0, 20) > 0.8
+
+    def paired_rejection_rate(shift, num_reps, paired=True, n=200, rho=0.8):
+        # scores of a pair share a condition, which correlates them
+        shared = np.sqrt(rho) * rng.normal(size=(num_reps, n))
+        reference = shared + shift + np.sqrt(1 - rho) * rng.normal(size=(num_reps, n))
+        estimates = shared + np.sqrt(1 - rho) * rng.normal(size=(num_reps, n))
+        return np.mean([conformal_test(r, e, rng, paired=paired)[1] < 0.05 for r, e in zip(reference, estimates)])
+
+    # the paired variance keeps the level for dependent scores, where the unpaired one is conservative
+    lower, upper = binom.ppf((0.0005, 0.9995), 1000, 0.05) / 1000
+    assert lower <= paired_rejection_rate(0.0, 1000) <= upper
+    assert paired_rejection_rate(0.0, 1000, paired=False) < lower
+    assert paired_rejection_rate(0.15, 200) > paired_rejection_rate(0.15, 200, paired=False) + 0.2
 
 
 def test_model_comparison_accuracy():
@@ -426,8 +444,9 @@ def test_model_comparison_brier_score(pred_models, true_models, model_names):
 
 def test_calibration_log_gamma(random_estimates, random_targets):
     out = bf.diagnostics.metrics.calibration_log_gamma(random_estimates, random_targets)
-    assert list(out.keys()) == ["values", "metric_name", "variable_names"]
+    assert list(out.keys()) == ["values", "p_values", "metric_name", "variable_names"]
     assert out["values"].shape == (num_variables(random_estimates),)
+    assert out["p_values"].shape == (num_variables(random_estimates),)
     assert out["metric_name"] == "Log Gamma"
     assert out["variable_names"] == ["beta_0", "beta_1", "sigma"]
 
@@ -499,22 +518,77 @@ def test_accuracy_random_points():
     assert atc_wide > atc_narrow
 
 
-def test_accuracy_random_points_ks_pvalue():
-    # conjugate Gaussian: theta ~ N(0, 1), x ~ N(theta, s^2) gives an exact posterior
+def _rejection_rate_bounds(repetitions, alpha=0.05):
+    # the rate of a valid test leaves these bounds with probability 0.1%
+    return binom.ppf((0.0005, 0.9995), repetitions, alpha) / repetitions
+
+
+def test_gamma_pvalue_rejection_rate():
+    # iid uniform ranks on {0..S} are H0; the p-value formula is the one used by
+    # calibration_log_gamma and accuracy_random_points
     rng = np.random.default_rng(0)
-    N, S, D, s = 1000, 200, 2, 0.5
-    thetas = rng.normal(size=(N, D))
-    x = thetas + rng.normal(scale=s, size=(N, D))
-    post_mean, post_std = x / (1 + s**2), s / np.sqrt(1 + s**2)
-    noise = rng.normal(size=(N, S, D))
+    N, S, repetitions = 100, 50, 1000
+    null = bf.diagnostics.metrics.gamma_null_distribution(N, S, num_null_draws=2000, rng=rng)
 
-    def pvalue(scale):
-        draws = post_mean[:, None, :] + scale * post_std * noise
-        return bf.diagnostics.metrics.accuracy_random_points(draws, thetas, rng=1)["ks_pvalue"]
+    def rejection_rate(ranks):
+        gammas = np.array([bf.diagnostics.metrics.gamma_discrepancy(r, num_post_draws=S) for r in ranks])
+        p_values = (1 + np.sum(null <= gammas[:, None], axis=1)) / (1 + len(null))
+        return np.mean(p_values < 0.05)
 
-    assert pvalue(1.0) > 0.05
-    assert pvalue(3.0) < 1e-3
-    assert pvalue(0.3) < 1e-3
+    lower, upper = _rejection_rate_bounds(repetitions)
+    rate = rejection_rate(rng.integers(0, S + 1, size=(repetitions, N)))
+    assert lower <= rate <= upper
+
+    # overdispersed posterior: ranks concentrate around S / 2
+    assert rejection_rate(rng.binomial(S, 0.5, size=(100, N))) > 0.5
+
+
+def test_calibration_log_gamma_pvalue():
+    rng = np.random.default_rng(0)
+    N, S, D = 200, 100, 2
+    targets = rng.normal(size=(N, D))
+    calibrated = rng.normal(size=(N, S, D))
+    overdispersed = rng.normal(scale=3.0, size=(N, S, D))
+
+    out = bf.diagnostics.metrics.calibration_log_gamma(calibrated, targets, rng=1)
+    again = bf.diagnostics.metrics.calibration_log_gamma(calibrated, targets, rng=1)
+    np.testing.assert_array_equal(out["p_values"], again["p_values"])
+
+    out = bf.diagnostics.metrics.calibration_log_gamma(overdispersed, targets, rng=1)
+    assert np.all(out["p_values"] < 0.01)
+    assert np.all(out["values"] < 0)
+
+
+def test_accuracy_random_points_gamma_pvalue(monkeypatch):
+    # conjugate Gaussian: theta ~ N(0, 1), x ~ N(theta, s^2) gives an exact posterior
+    import sys
+
+    rng = np.random.default_rng(0)
+    N, S, D, s, repetitions = 100, 50, 2, 0.5, 1000
+
+    # the null depends only on (N, S): simulate it once instead of once per repetition
+    null = bf.diagnostics.metrics.gamma_null_distribution(N, S, num_null_draws=2000, rng=rng)
+    module = sys.modules["bayesflow.diagnostics.metrics.accuracy_random_points"]
+    monkeypatch.setattr(module, "gamma_null_distribution", lambda *args, **kwargs: null)
+
+    def rejection_rate(scale, repetitions):
+        rejections = []
+        for _ in range(repetitions):
+            thetas = rng.normal(size=(N, D))
+            x = thetas + rng.normal(scale=s, size=(N, D))
+            post_mean, post_std = x / (1 + s**2), s / np.sqrt(1 + s**2)
+            draws = post_mean[:, None, :] + scale * post_std * rng.normal(size=(N, S, D))
+            out = bf.diagnostics.metrics.accuracy_random_points(draws, thetas, rng=rng)
+            rejections.append(out["gamma_pvalue"] < 0.05)
+        return np.mean(rejections)
+
+    lower, upper = _rejection_rate_bounds(repetitions)
+    rate = rejection_rate(1.0, repetitions)
+    assert lower <= rate <= upper
+
+    # over- and underdispersed posteriors
+    assert rejection_rate(3.0, 50) > 0.5
+    assert rejection_rate(0.3, 50) > 0.5
 
 
 def test_bootstrap_comparison_shapes():

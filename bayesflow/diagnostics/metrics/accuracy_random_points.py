@@ -1,9 +1,9 @@
 from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
-from scipy.stats import kstest
 
 from ...utils.dict_utils import dicts_to_arrays
+from .calibration_log_gamma import gamma_discrepancy, gamma_null_distribution
 
 
 def _l2(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -19,6 +19,7 @@ def accuracy_random_points(
     resolution: int = 20,
     standardize: bool = True,
     distance: Callable = None,
+    quantile: float = 0.05,
     rng: np.random.Generator = None,
 ) -> dict:
     """
@@ -59,16 +60,18 @@ def accuracy_random_points(
         ``[1, num_datasets)`` is drawn and ``np.roll`` is applied along the
         dataset axis, so each dataset is assigned a reference from a
         *different* dataset.
-    resolution    : int, optional, default: 20
+    resolution : int, default: 20
         The number of credibility intervals (CIs) to consider
-    standardize : bool, optional (default = True)
+    standardize : bool (default = True)
         Whether to normalize parameters to ``[0, 1]`` before computing
         distances.
     distance : callable, optional (default = L2)
         Distance function accepting two arrays of shape ``(..., D)`` and
         returning distances of shape ``(...,)``. Defaults to Euclidean (L2).
+    quantile : float in (0, 1) (default = 0.05)
+        The quantile of the gamma null distribution.
     rng : np.random.Generator, optional (default = None)
-        Random generator for the reference derangement and the KS tie-breaking jitter.
+        Random generator for the reference derangement and the gamma null distribution.
 
     Returns
     -------
@@ -80,10 +83,14 @@ def accuracy_random_points(
             for alpha > 0.5. Values near 0 indicate calibration;
             positive values indicate overdispersion; negative values indicate
             underdispersion.
-        - "ks_pvalue" : float
-            p-value of a one-sample Kolmogorov-Smirnov test of the per-dataset
-            TARP coverage values against U(0, 1). Small values indicate
-            miscalibration.
+        - "log_gamma" : float
+            Log gamma statistic of the per-dataset TARP ranks, relative to the ``quantile``
+            of its null under uniform ranks, see
+            :py:func:`~bayesflow.diagnostics.metrics.calibration_log_gamma`.
+            Values below 0 reject calibration at the ``quantile`` level.
+        - "gamma_pvalue" : float
+            Monte Carlo p-value of the gamma test, ``(1 + #{null <= gamma}) / (1 + num_null_draws)``.
+            Small values indicate miscalibration.
         - "metric_name" : str
             The name of the metric ("TARP").
         - "variable_names" : str
@@ -132,14 +139,17 @@ def accuracy_random_points(
     dalpha = alpha_grid[1] - alpha_grid[0]
     atc = np.sum((ecp[midindex:] - alpha_grid[midindex:]) * dalpha)
 
-    # one-sample KS of TARP values vs U(0, 1); ranks are discrete on {0..S}:
-    # jitter (k + U) / (S + 1) to be exactly U(0, 1)
-    ks_pvalue = kstest((num_closer + rng.uniform(size=num_datasets)) / (num_draws + 1), "uniform")[1]
+    # gamma test: under calibration the ranks are uniform on {0..num_draws}
+    gamma = gamma_discrepancy(num_closer, num_post_draws=num_draws)
+    gamma_null = gamma_null_distribution(num_datasets, num_draws, rng=rng)
+    log_gamma = np.log(gamma / np.quantile(gamma_null, quantile))
+    gamma_pvalue = (1 + np.sum(gamma_null <= gamma)) / (1 + len(gamma_null))
 
     variable_names = samples["estimates"].variable_names
     return {
         "values": atc,
-        "ks_pvalue": ks_pvalue,
+        "log_gamma": log_gamma,
+        "gamma_pvalue": gamma_pvalue,
         "metric_name": "TARP",
         "variable_names": variable_names,
     }

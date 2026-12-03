@@ -35,7 +35,7 @@ def classifier_two_sample_test(
     **kwargs,
 ) -> float | Mapping[str, Any]:
     """
-    C2ST metric [1, 4] between samples from two distributions, computed with a neural classifier.
+    C2ST metric [1, 4, 5] between samples from two distributions, computed with a neural classifier.
     Can be expensive in a loop, since each call trains at least one classifier.
 
     Besides the classification metric, two statistics are computed from the held-out classifier scores:
@@ -66,7 +66,7 @@ def classifier_two_sample_test(
     targets : np.ndarray
         Array of shape (num_samples_tar, num_variables), e.g., samples from a reference posterior.
     conditions : np.ndarray, optional
-        Observations of shape (num_samples, ...) for the local C2ST [5]. The classifier distinguishes true pairs
+        Observations of shape (num_samples, ...) for C2ST on the joint [4, 5]. The classifier distinguishes true pairs
         ``(theta_i, x_i)`` from approximate pairs ``(theta~_i, x_i)`` with ``theta~_i ~ q(theta | x_i)``.
         Requires equally many estimates, targets and conditions. Default is None.
     summary_network : keras.Layer, optional
@@ -146,7 +146,7 @@ def classifier_two_sample_test(
     if conditions is not None:
         if not num_estimates == num_targets == conditions.shape[0]:
             raise ShapeError(
-                f"The local C2ST appends conditions[i] to both estimates[i] and targets[i], so all three must have "
+                f"The joint C2ST appends conditions[i] to both estimates[i] and targets[i], so all three must have "
                 f"the same number of samples. Found: {num_estimates} estimates, {num_targets} targets, "
                 f"{conditions.shape[0]} conditions."
             )
@@ -224,7 +224,7 @@ def classifier_two_sample_test(
         statistics, p_values, held_out_sizes = [], [], []
         for fold in folds:
             target_scores, estimate_scores = _split_by_label(fold)
-            statistic, p_value = conformal_test(target_scores, estimate_scores, rng)
+            statistic, p_value = conformal_test(target_scores, estimate_scores, rng, paired=conditions is not None)
             statistics.append(statistic)
             p_values.append(p_value)
             held_out_sizes.append(min(len(target_scores), len(estimate_scores)))
@@ -461,6 +461,7 @@ def fit_splits(
                 "predictions": expit(ranking_scores),
                 "ranking_scores": ranking_scores,
                 "labels": labels_val,
+                "prior": 0.5,
                 "history": history.history,
                 "classifier": model,
             }
@@ -475,7 +476,7 @@ def summarize(folds: list[dict]) -> dict:
     return {
         "score": max(mean_score, 1 - mean_score),
         "scores": scores,
-        "regression_statistic": np.mean([regression_statistic(fold["predictions"], fold["labels"]) for fold in folds]),
+        "regression_statistic": np.mean([regression_statistic(fold["predictions"], fold["labels"], fold.get("prior")) for fold in folds]),
         "auc": np.mean([area_under_the_curve(*_split_by_label(fold)) for fold in folds]),
     }
 
@@ -594,9 +595,12 @@ def _split_by_label(fold: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndar
     return fold["ranking_scores"][fold["labels"] == 1], fold["ranking_scores"][fold["labels"] == 0]
 
 
-def regression_statistic(scores: np.ndarray, labels: np.ndarray) -> float:
-    """Global regression statistic ``mean((m(x) - pi)^2)`` of Kim et al. (2019)."""
-    return np.mean((scores - np.mean(labels)) ** 2)
+def regression_statistic(scores: np.ndarray, labels: np.ndarray, prior: float | None = None) -> float:
+    """
+    Global regression statistic ``mean((m(x) - pi)^2)`` of Kim et al. (2019). The class prior ``pi`` defaults
+    to the label frequency and must be 0.5 for classifiers trained with balancing class weights.
+    """
+    return np.mean((scores - (np.mean(labels) if prior is None else prior)) ** 2)
 
 
 def area_under_the_curve(target_scores: np.ndarray, estimate_scores: np.ndarray) -> float:
@@ -611,12 +615,16 @@ def conformal_test(
     target_scores: np.ndarray,
     estimate_scores: np.ndarray,
     seed: int | np.random.Generator | None = None,
+    paired: bool = False,
 ) -> tuple[float, float]:
     """
     Budget-matched conformal ("multiple") test of Bansal et al. (2026): one conformal p-value per
     estimate against the target scores as calibration set, whose average is standardized to be
     asymptotically standard normal under the null. Returns the test statistic and its one-sided
     p-value; large statistics and small p-values indicate a difference.
+
+    If ``paired``, ``target_scores[i]`` and ``estimate_scores[i]`` share a condition (joint C2ST) and
+    are dependent, so the variance is estimated from the paired differences instead.
     """
     rng = np.random.default_rng(seed)
     num_calibration, num_test = len(target_scores), len(estimate_scores)
@@ -639,7 +647,16 @@ def conformal_test(
     test_sorted = np.sort(estimate_scores)
     cdf = np.searchsorted(test_sorted, target_scores, side="right") / num_test
     cdf_left = np.searchsorted(test_sorted, target_scores, side="left") / num_test
-    variance = np.var((cdf + cdf_left) / 2, ddof=1) + num_calibration / (12 * num_test)
+    if paired:
+        if num_calibration != num_test:
+            raise ValueError(
+                f"The paired conformal test needs equally many target and estimate scores, "
+                f"but found {num_calibration} and {num_test}."
+            )
+        # The scores of a pair are dependent: use the variance of the paired differences of both projections
+        variance = max(np.var((cdf + cdf_left) / 2 - conformal_p_values, ddof=1), np.finfo(float).tiny)
+    else:
+        variance = np.var((cdf + cdf_left) / 2, ddof=1) + num_calibration / (12 * num_test)
 
     statistic = (0.5 - np.mean(conformal_p_values)) / np.sqrt(variance / num_calibration)
     return statistic, norm.sf(statistic)

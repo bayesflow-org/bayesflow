@@ -147,7 +147,7 @@ def classifier_two_sample_test(
         - ``classifiers``, ``histories``: the trained classifiers and their training histories.
         - ``conformal_statistic(s)``, ``conformal_p_value(s)``: the conformal test of [3].
         - ``sbc_log_gamma(s)``, ``sbc_p_value(s)``: with several draws per condition, the SBC rank test on the
-          classifier scores; ``log(gamma / gamma_null)`` is negative if it rejects at the 5% level.
+          classifier scores. Use ``sbc_p_value`` for the overall test. The mean log gamma summarizes the folds.
         - ``permutation_p_values``: permutation p-values of ``score``, ``regression_statistic`` and ``auc``,
           if ``num_permutations > 0``.
     """
@@ -316,15 +316,18 @@ def _conformal_results(folds: list[dict], rng: np.random.Generator) -> dict:
 
 def _sbc_results(folds: list[dict], num_draws: int, rng: np.random.Generator) -> dict:
     """
-    SBC with the classifier as test quantity. Ranks are exactly uniform under the null within a split,
+    SBC with the classifier as test quantity. Ranks are uniform under the null within a split,
     but may depend on each other across splits, so the p-values of the splits are combined.
     """
-    log_gammas, p_values = [], []
-    for fold in folds:
+    ranks_by_size = {}
+    for index, fold in enumerate(folds):
         ranks = sbc_ranks(*_split_by_label(fold), *_split_by_label(fold, "groups"), rng)
-        log_gamma, p_value = log_gamma_test(ranks, num_draws, rng=rng)
-        log_gammas.append(float(log_gamma))
-        p_values.append(float(p_value))
+        ranks_by_size.setdefault(len(ranks), []).append((index, ranks))
+
+    log_gammas, p_values = np.empty(len(folds)), np.empty(len(folds))
+    for group in ranks_by_size.values():
+        indices, ranks = zip(*group)
+        log_gammas[list(indices)], p_values[list(indices)] = log_gamma_test(np.column_stack(ranks), num_draws, rng=rng)
 
     return {
         "sbc_log_gamma": np.mean(log_gammas),
@@ -393,8 +396,16 @@ def build_classifier(
         # Cloning keeps the compile configuration, but re-initializes the weights
         model = keras.models.clone_model(classifier)
     elif _is_sklearn_classifier(classifier):
-        # Unfitted copy with the same hyperparameters, like sklearn.base.clone
-        model = type(classifier)(**classifier.get_params(deep=False))
+        try:
+            from sklearn.base import clone
+        except ModuleNotFoundError as error:
+            if error.name != "sklearn":
+                raise
+            from copy import deepcopy
+
+            model = type(classifier)(**deepcopy(classifier.get_params(deep=False)))
+        else:
+            model = clone(classifier)
     elif callable(classifier):
         model = classifier()
     else:
@@ -419,7 +430,12 @@ def build_classifier(
         # The default layers are applied one by one, so the final sigmoid unit stays visible to _predict_scores
         for layer in model if isinstance(model, list) else [model]:
             outputs = layer(outputs)
-        model = keras.Model([parameters, indices], outputs)
+        conditional_model = keras.Model([parameters, indices], outputs)
+        if isinstance(model, keras.Model) and model.compiled:
+            # Losses and metrics can be keyed by the original classifier's output name.
+            conditional_model.output_names = getattr(model, "output_names", conditional_model.output_names)
+            conditional_model.compile_from_config(model.get_compile_config())
+        model = conditional_model
 
     if not model.compiled:
         model.compile(

@@ -4,6 +4,7 @@ import numpy as np
 
 from ...utils.dict_utils import dicts_to_arrays
 from ...utils.ecdf.gamma import log_gamma_test
+from ...utils.ecdf.ranks import randomized_ranks
 
 
 def _l2(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -29,10 +30,7 @@ def accuracy_random_points(
     are calibrated by measuring expected coverage probabilities (ECP) across
     credibility levels [1].
 
-    When no reference points are provided, they are generated as a derangement
-    of the target parameters via a random cyclic shift (a pure permutation with
-    no fixed points). For full control, e.g. to draw references from an independent
-    prior sample, pass explicit ``references``.
+    By default, each dataset uses a random reference from a different dataset.
 
     References:
     [1] Lemos et al., 2023, https://proceedings.mlr.press/v202/lemos23a/lemos23a.pdf
@@ -53,18 +51,13 @@ def accuracy_random_points(
     variable_names : Sequence[str], optional (default = None)
         Optional variable names to show in the output.
     references : np.ndarray, optional (default = None)
-        Reference points of shape ``(num_datasets, num_variables)``. If
-        ``None``, reference points are generated automatically as a
-        derangement of ``targets`` via a random cyclic shift (i.e. a pure
-        permutation with no fixed points): a random offset in
-        ``[1, num_datasets)`` is drawn and ``np.roll`` is applied along the
-        dataset axis, so each dataset is assigned a reference from a
-        *different* dataset.
+        Reference points of shape ``(num_datasets, num_variables)``, e.g. independent
+        prior draws. By default, sample one point uniformly from the target and
+        draws of each dataset, then cyclically shift these points by a nonzero offset.
     resolution : int, default: 20
         The number of credibility intervals (CIs) to consider
     standardize : bool (default = True)
-        Whether to normalize parameters to ``[0, 1]`` before computing
-        distances.
+        Whether to center and scale each parameter using the pooled targets and draws.
     distance : callable, optional (default = L2)
         Distance function accepting two arrays of shape ``(..., D)`` and
         returning distances of shape ``(...,)``. Defaults to Euclidean (L2).
@@ -78,7 +71,7 @@ def accuracy_random_points(
     result : dict
         Dictionary containing:
 
-        - "atc" : float
+        - "values" : float
             Area to curve: signed difference between ECP and the diagonal
             for alpha > 0.5. Values near 0 indicate calibration;
             positive values indicate overdispersion; negative values indicate
@@ -109,24 +102,32 @@ def accuracy_random_points(
     thetas = samples["targets"]
     posterior_samples = samples["estimates"]
     num_datasets, num_draws, _ = posterior_samples.shape
+    if num_draws == 0:
+        raise ValueError("TARP requires at least one posterior draw per dataset.")
 
     rng = np.random.default_rng(rng)
-    if references is None:
-        shift_id = rng.integers(1, num_datasets)
-        references = np.roll(thetas, shift=shift_id, axis=0)
-
     if standardize:
-        _mean = thetas.mean(axis=0, keepdims=True)
-        _std = thetas.std(axis=0, keepdims=True)
-        posterior_samples = (posterior_samples - _mean[:, None, :]) / _std[:, None, :]
-        references = (references - _mean) / _std
-        thetas = (thetas - _mean) / _std
+        pooled = np.concatenate((thetas[:, None], posterior_samples), axis=1)
+        mean = pooled.mean(axis=(0, 1))
+        std = pooled.std(axis=(0, 1))
+        scale = np.where(std == 0, 1, std)
+        pooled = (pooled - mean) / scale
+        thetas, posterior_samples = pooled[:, 0], pooled[:, 1:]
+        if references is not None:
+            references = (references - mean) / scale
+
+    if references is None:
+        if num_datasets < 2:
+            raise ValueError("Pass explicit references when using a single dataset.")
+        draw_ids = rng.integers(num_draws + 1, size=num_datasets)
+        candidates = np.where(draw_ids[:, None] == 0, thetas, posterior_samples[np.arange(num_datasets), draw_ids - 1])
+        references = np.roll(candidates, rng.integers(1, num_datasets), axis=0)
 
     sample_dists = distance(references[:, None, :], posterior_samples)
     theta_dists = distance(references, thetas)
 
     # fraction of posterior samples closer to reference than true theta
-    num_closer = np.sum(sample_dists < theta_dists[:, None], axis=1)
+    num_closer = randomized_ranks(sample_dists, theta_dists, rng)
     coverage_values = num_closer / num_draws
 
     hist, alpha_grid = np.histogram(coverage_values, bins=resolution, range=(0.0, 1.0), density=True)

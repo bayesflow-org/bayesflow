@@ -3,6 +3,14 @@ from collections.abc import Callable
 import numpy as np
 
 
+def randomized_ranks(draws: np.ndarray, targets: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Rank each target among its draws along axis 1, breaking ties uniformly."""
+    targets = targets[:, None]
+    below = np.count_nonzero(draws < targets, axis=1)
+    equal = np.count_nonzero(draws == targets, axis=1)
+    return below + rng.integers(equal + 1)
+
+
 def fractional_ranks(post_samples: np.ndarray, prior_samples: np.ndarray) -> np.ndarray:
     """Compute fractional ranks (using broadcasting)"""
     return np.mean(post_samples < prior_samples[:, np.newaxis, :], axis=1)

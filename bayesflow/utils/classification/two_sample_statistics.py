@@ -3,6 +3,8 @@
 import numpy as np
 from scipy.stats import norm, rankdata
 
+from ..ecdf.ranks import randomized_ranks
+
 
 def combine_p_values(p_values: list[float]) -> float:
     """
@@ -43,9 +45,7 @@ def sbc_ranks(
     rng = np.random.default_rng(seed)
     # one row of draw scores per condition, in the order of the sorted targets
     draws = estimate_scores[np.argsort(estimate_groups, kind="stable")].reshape(len(target_scores), -1)
-    targets = target_scores[np.argsort(target_groups)][:, None]
-    below, equal = np.sum(draws < targets, axis=1), np.sum(draws == targets, axis=1)
-    return below + rng.integers(0, equal + 1)
+    return randomized_ranks(draws, target_scores[np.argsort(target_groups)], rng)
 
 
 def conformal_test(

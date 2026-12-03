@@ -59,13 +59,16 @@ def maximum_mean_discrepancy(
         )
 
     if unbiased:
+        if x.shape[0] in (0, 1) or y.shape[0] in (0, 1):
+            raise ValueError("Unbiased MMD requires at least two samples in each group.")
         m, n = keras.ops.shape(x)[0], keras.ops.shape(y)[0]
-        xx = (1.0 / (m * (m + 1))) * keras.ops.sum(kernel_fn(x, x, **kwargs))
-        yy = (1.0 / (n * (n + 1))) * keras.ops.sum(kernel_fn(y, y, **kwargs))
-        xy = (2.0 / (m * n)) * keras.ops.sum(kernel_fn(x, y, **kwargs))
+        kxx, kyy = kernel_fn(x, x, **kwargs), kernel_fn(y, y, **kwargs)
+        m, n = keras.ops.cast(m, kxx.dtype), keras.ops.cast(n, kyy.dtype)
+        xx = (keras.ops.sum(kxx) - keras.ops.trace(kxx)) / (m * (m - 1))
+        yy = (keras.ops.sum(kyy) - keras.ops.trace(kyy)) / (n * (n - 1))
     else:
         xx = keras.ops.mean(kernel_fn(x, x, **kwargs))
         yy = keras.ops.mean(kernel_fn(y, y, **kwargs))
-        xy = keras.ops.mean(kernel_fn(x, y, **kwargs))
 
+    xy = keras.ops.mean(kernel_fn(x, y, **kwargs))
     return xx + yy - 2.0 * xy

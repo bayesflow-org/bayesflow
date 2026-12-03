@@ -1,7 +1,7 @@
 """Gamma test of uniform ranks for simulation-based calibration (Modrák et al., 2025)."""
 
 import numpy as np
-from scipy.stats import binom
+from .minimal_coverage_probs import minimal_coverage_from_counts, simulate_minimal_coverage
 
 
 def log_gamma_test(
@@ -67,12 +67,8 @@ def gamma_null_distribution(
     result : np.ndarray
         Array of shape (num_null_draws,) containing gamma values under uniformity of ranks.
     """
-    rng = np.random.default_rng(rng)
-    # Uniform ranks fall into the num_post_draws + 1 values equally often, so the counts of ranks
-    # smaller than each value are cumulative sums of multinomial counts
-    probabilities = np.full(num_post_draws + 1, 1 / (num_post_draws + 1))
-    counts = rng.multinomial(num_ranks, probabilities, size=num_null_draws)
-    return _gamma(np.cumsum(counts, axis=1), num_ranks, num_post_draws)
+    z = np.arange(1, num_post_draws + 2) / (num_post_draws + 1)
+    return simulate_minimal_coverage(z, num_ranks, num_null_draws, np.random.default_rng(rng))
 
 
 def gamma_discrepancy(ranks: np.ndarray, num_post_draws: int = 100) -> float:
@@ -100,17 +96,6 @@ def gamma_discrepancy(ranks: np.ndarray, num_post_draws: int = 100) -> float:
         Gamma discrepancy values for each parameter.
     """
     # observed count of ranks smaller than i, for i = 1, ..., num_post_draws + 1
-    R_i = np.searchsorted(np.sort(ranks), np.arange(1, num_post_draws + 2), side="left")
-    return float(_gamma(R_i, len(ranks), num_post_draws))
-
-
-def _gamma(R_i: np.ndarray, num_ranks: int, num_post_draws: int) -> np.ndarray:
-    """
-    Likelihood of the most extreme point on the empirical CDF of the ranks under uniformity,
-    given the counts ``R_i`` of ranks smaller than i along the last axis.
-    """
-    # expected proportion of ranks smaller than i
-    z_i = np.arange(1, num_post_draws + 2) / (num_post_draws + 1)
-    bin_1 = binom.cdf(R_i, num_ranks, z_i)
-    bin_2 = binom.sf(R_i - 1, num_ranks, z_i)
-    return 2 * np.min(np.minimum(bin_1, bin_2), axis=-1)
+    edges = np.arange(1, num_post_draws + 2)
+    counts = np.searchsorted(np.sort(ranks), edges, side="left")
+    return float(minimal_coverage_from_counts(counts, len(ranks), edges / (num_post_draws + 1)))

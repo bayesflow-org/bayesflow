@@ -1,6 +1,5 @@
 """
-This module provides functions for computing distances between observation samples and reference samples with distance
-distributions within the reference samples for hypothesis testing.
+Distances between observed and reference samples with permutation null distributions for hypothesis testing.
 """
 
 from collections.abc import Mapping, Callable
@@ -22,7 +21,7 @@ def bootstrap_comparison(
     rng: np.random.Generator | int = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Computes the distance between observed and reference samples and generates a distribution of null sample
-    distances by bootstrapping for hypothesis testing.
+    distances by permuting the pooled sample labels while preserving both sample sizes.
 
     Parameters
     ----------
@@ -35,7 +34,7 @@ def bootstrap_comparison(
     num_null_samples : int
         Number of null samples to generate for hypothesis testing. Default is 100.
     rng : np.random.Generator or int, optional
-        Random generator or seed for the bootstrap.
+        Random generator or seed for the permutations.
 
     Returns
     -------
@@ -47,14 +46,12 @@ def bootstrap_comparison(
     Raises
     ------
     ValueError
-        - If the number of observed samples exceeds the number of reference samples
         - If the shapes of observed and reference samples do not match on dimensions besides the first one.
     """
     observed_samples = np.asarray(observed_samples)
     reference_samples = np.asarray(reference_samples)
 
     num_observed = observed_samples.shape[0]
-    num_reference = reference_samples.shape[0]
 
     if observed_samples.shape[1:] != reference_samples.shape[1:]:
         raise ValueError(
@@ -73,11 +70,14 @@ def bootstrap_comparison(
         raise ValueError(f"Expected comparison_fn to return a scalar, but got shape {distance_observed.shape}.")
 
     rng = np.random.default_rng(rng)
+    pooled = keras.ops.concatenate((observed_samples, reference_samples), axis=0)
     distance_null_samples = np.empty(num_null_samples, dtype=distance_observed.dtype)
     for i in range(num_null_samples):
-        bootstrap_indices = rng.integers(num_reference, size=num_observed)
-        bootstrap_samples = keras.ops.take(reference_samples, bootstrap_indices, axis=0)
-        distance_null = comparison_fn(bootstrap_samples, reference_samples)
+        order = rng.permutation(pooled.shape[0])
+        distance_null = comparison_fn(
+            keras.ops.take(pooled, order[:num_observed], axis=0),
+            keras.ops.take(pooled, order[num_observed:], axis=0),
+        )
         distance_null_samples[i] = keras.ops.convert_to_numpy(distance_null)
 
     return distance_observed, distance_null_samples
@@ -116,7 +116,7 @@ def summary_space_comparison(
     comparison_fn : Callable, optional
         Distance function to compare the data in the summary space.
     rng : np.random.Generator or int, optional
-        Random generator or seed for the bootstrap.
+        Random generator or seed for the permutations.
 
     Returns
     -------

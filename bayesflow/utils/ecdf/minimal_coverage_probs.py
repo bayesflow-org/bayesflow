@@ -1,28 +1,31 @@
+"""Minimal coverage probabilities for uniform empirical cumulative distribution functions.
+
+Säilynoja, T., Bürkner, P. C., & Vehtari, A. (2022).
+Graphical test for discrete uniformity and its applications in goodness-of-fit
+evaluation and multiple sample comparison. Statistics and Computing, 32(2), 32.
+https://doi.org/10.1007/s11222-022-10090-6
+"""
+
 import numpy as np
 from scipy.stats import binom as scipy_binomial
 
 
-def minimal_coverage_probs(z: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Vectorized function to compute the minimal coverage probability for uniform
-    empirical cumulative distribution functions (ECDFs) given evaluation points z
-    and a sample of uniform draws.
+def minimal_coverage_from_counts(counts: np.ndarray, n: int, z: np.ndarray) -> np.ndarray:
+    """Twice the smallest inclusive binomial tail on the evaluation grid."""
+    lower = scipy_binomial.cdf(counts, n, z)
+    upper = scipy_binomial.sf(counts - 1, n, z)
+    return 2 * np.minimum(lower, upper).min(axis=-1)
 
-    See: https://link.springer.com/article/10.1007/s11222-022-10090-6
-    Säilynoja, T., Bürkner, P. C., & Vehtari, A. (2022).
-    Graphical test for discrete uniformity and its applications in goodness-of-fit
-    evaluation and multiple sample comparison. Statistics and Computing, 32(2), 32.
 
-    Parameters
-    ----------
-    z  : np.ndarray of shape (num_points, )
-        The vector of evaluation points.
-    u  : np.ndarray of shape (num_simulations, num_samples)
-        The matrix of simulated draws (samples) from U(0, 1)
-    """
-
-    N = u.shape[1]
-    F_m = np.sum((z[:, np.newaxis] >= u[:, np.newaxis, :]), axis=-1) / u.shape[1]
-    bin1 = scipy_binomial(N, z).cdf(N * F_m)
-    bin2 = scipy_binomial(N, z).cdf(N * F_m - 1)
-    gamma = 2 * np.min(np.min(np.stack([bin1, 1 - bin2], axis=-1), axis=-1), axis=-1)
-    return gamma
+def simulate_minimal_coverage(z: np.ndarray, n: int, simulations: int, rng: np.random.Generator) -> np.ndarray:
+    """Simulate uniform ECDF counts on a sorted grid in bounded batches."""
+    probabilities = np.diff(np.r_[0.0, z, 1.0])
+    result = np.empty(simulations)
+    # Bound the number of grid cells passed to SciPy in one call.
+    batch_size = max(1, 100_000 // len(probabilities))
+    for start in range(0, simulations, batch_size):
+        batch = result[start : start + batch_size]
+        counts = rng.multinomial(n, probabilities, size=len(batch))[:, :-1]
+        np.cumsum(counts, axis=1, out=counts)
+        batch[:] = minimal_coverage_from_counts(counts, n, z)
+    return result

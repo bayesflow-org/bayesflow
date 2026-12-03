@@ -3,7 +3,10 @@ from collections.abc import Callable, Mapping, Sequence
 import numpy as np
 
 from ...utils.dict_utils import dicts_to_arrays, compute_test_quantities
-from ...utils.ecdf.gamma import log_gamma_test
+from ...utils.ecdf.gamma import gamma_discrepancy, gamma_null_distribution, log_gamma_test
+from ...utils.ecdf.ranks import randomized_ranks
+
+__all__ = ["calibration_log_gamma", "gamma_discrepancy", "gamma_null_distribution"]
 
 
 def calibration_log_gamma(
@@ -58,7 +61,6 @@ def calibration_log_gamma(
         Sets the resolution ``1 / (num_null_draws + 1)`` of the p-values.
     quantile : float in (0, 1), default 0.05
         The quantile from the null distribution to be used as a threshold.
-        A lower quantile increases sensitivity to deviations from uniformity.
     rng : np.random.Generator or int, optional (default = None)
         Random generator or seed for simulating the null distribution.
 
@@ -101,7 +103,8 @@ def calibration_log_gamma(
     num_post_draws = samples["estimates"].shape[1]
 
     # rank statistics
-    ranks = np.sum(samples["estimates"] < samples["targets"][:, None], axis=1)
+    rng = np.random.default_rng(rng)
+    ranks = randomized_ranks(samples["estimates"], samples["targets"], rng)
     log_gammas, p_values = log_gamma_test(ranks, num_post_draws, quantile, num_null_draws, rng)
 
     output = {

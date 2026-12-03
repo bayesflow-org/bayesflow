@@ -2,7 +2,7 @@ from collections.abc import Sequence
 import numpy as np
 from scipy.stats import binom as scipy_binomial
 
-from .minimal_coverage_probs import minimal_coverage_probs
+from .minimal_coverage_probs import simulate_minimal_coverage
 
 
 def simultaneous_ecdf_bands(
@@ -22,7 +22,6 @@ def simultaneous_ecdf_bands(
     evaluation and multiple sample comparison. Statistics and Computing, 32(2), 32.
     See: https://link.springer.com/article/10.1007/s11222-022-10090-6
 
-    Depends on the vectorized utility function `ecdf.minimal_coverage_probs(z, u)`.
     Will be used by the diagnostics module to create the ECDF marginal calibration plots.
 
     Parameters
@@ -62,11 +61,7 @@ def simultaneous_ecdf_bands(
     # Specify evaluation points
     z = np.linspace(0 + eps, 1 - eps, K)
 
-    # Simulate M samples of size N
-    u = np.random.default_rng(rng).uniform(size=(M, N))
-
-    # Compute minimal coverage probabilities
-    gammas = minimal_coverage_probs(z, u)
+    gammas = simulate_minimal_coverage(z, N, M, np.random.default_rng(rng))
 
     # Use insights from paper to compute lower and upper confidence interval
     alpha = 1 - confidence

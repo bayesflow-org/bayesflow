@@ -68,6 +68,7 @@ def accuracy_random_points(
         Distance function accepting two arrays of shape ``(..., D)`` and
         returning distances of shape ``(...,)``. Defaults to Euclidean (L2).
     rng : np.random.Generator, optional (default = None)
+        Random generator for the reference derangement and the KS tie-breaking jitter.
 
     Returns
     -------
@@ -80,8 +81,9 @@ def accuracy_random_points(
             positive values indicate overdispersion; negative values indicate
             underdispersion.
         - "ks_pvalue" : float
-            p-value of a two-sample Kolmogorov-Smirnov test between ECP and
-            alpha. Values close to 1 indicate calibration.
+            p-value of a one-sample Kolmogorov-Smirnov test of the per-dataset
+            TARP coverage values against U(0, 1). Small values indicate
+            miscalibration.
         - "metric_name" : str
             The name of the metric ("TARP").
         - "variable_names" : str
@@ -101,8 +103,8 @@ def accuracy_random_points(
     posterior_samples = samples["estimates"]
     num_datasets, num_draws, _ = posterior_samples.shape
 
+    rng = np.random.default_rng(rng)
     if references is None:
-        rng = np.random.default_rng(rng)
         shift_id = rng.integers(1, num_datasets)
         references = np.roll(thetas, shift=shift_id, axis=0)
 
@@ -117,9 +119,10 @@ def accuracy_random_points(
     theta_dists = distance(references, thetas)
 
     # fraction of posterior samples closer to reference than true theta
-    coverage_values = np.sum(sample_dists < theta_dists[:, None], axis=1) / num_draws
+    num_closer = np.sum(sample_dists < theta_dists[:, None], axis=1)
+    coverage_values = num_closer / num_draws
 
-    hist, alpha_grid = np.histogram(coverage_values, bins=resolution, density=True)
+    hist, alpha_grid = np.histogram(coverage_values, bins=resolution, range=(0.0, 1.0), density=True)
 
     # empirical CDF via cumsum, prepend 0 to match alpha_grid length
     ecp = np.cumsum(hist) / hist.sum()
@@ -129,7 +132,9 @@ def accuracy_random_points(
     dalpha = alpha_grid[1] - alpha_grid[0]
     atc = np.sum((ecp[midindex:] - alpha_grid[midindex:]) * dalpha)
 
-    ks_pvalue = kstest(ecp, alpha_grid)[1]
+    # one-sample KS of TARP values vs U(0, 1); ranks are discrete on {0..S}:
+    # jitter (k + U) / (S + 1) to be exactly U(0, 1)
+    ks_pvalue = kstest((num_closer + rng.uniform(size=num_datasets)) / (num_draws + 1), "uniform")[1]
 
     variable_names = samples["estimates"].variable_names
     return {

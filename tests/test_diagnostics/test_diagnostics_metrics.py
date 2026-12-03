@@ -499,6 +499,24 @@ def test_accuracy_random_points():
     assert atc_wide > atc_narrow
 
 
+def test_accuracy_random_points_ks_pvalue():
+    # conjugate Gaussian: theta ~ N(0, 1), x ~ N(theta, s^2) gives an exact posterior
+    rng = np.random.default_rng(0)
+    N, S, D, s = 1000, 200, 2, 0.5
+    thetas = rng.normal(size=(N, D))
+    x = thetas + rng.normal(scale=s, size=(N, D))
+    post_mean, post_std = x / (1 + s**2), s / np.sqrt(1 + s**2)
+    noise = rng.normal(size=(N, S, D))
+
+    def pvalue(scale):
+        draws = post_mean[:, None, :] + scale * post_std * noise
+        return bf.diagnostics.metrics.accuracy_random_points(draws, thetas, rng=1)["ks_pvalue"]
+
+    assert pvalue(1.0) > 0.05
+    assert pvalue(3.0) < 1e-3
+    assert pvalue(0.3) < 1e-3
+
+
 def test_bootstrap_comparison_shapes():
     """Test the bootstrap_comparison output shapes."""
     observed_samples = np.random.rand(10, 5)

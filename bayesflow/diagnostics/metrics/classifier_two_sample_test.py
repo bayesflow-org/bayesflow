@@ -501,11 +501,9 @@ def fit_splits(
         )
         if _is_sklearn_classifier(model):
             if conditions is not None:
-                # shortcut: scikit-learn needs flat inputs, so every sample gets a copy of its condition;
-                # use a Keras classifier, which looks the conditions up by index, if they are large
+                # scikit-learn needs flat inputs, so every sample gets a copy of its condition;
                 data_train, data_val = (np.c_[params, conditions[index]] for params, index in (data_train, data_val))
-            # Training rows in random order: the order of _make_splits serves Keras' early stopping split, and
-            # classifiers like TabPFN may depend on the order of their training rows
+            # Training rows in random order
             order = rng.permutation(len(labels_train))
             model.fit(data_train[order], labels_train[order])
             # Column of the target class (label 1)

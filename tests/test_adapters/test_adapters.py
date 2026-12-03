@@ -578,3 +578,64 @@ def test_random_subsample_fraction_via_adapter():
     adapter = bf.Adapter().random_subsample("x", sample_size=0.5, axis=0)
     out = adapter({"x": np.arange(10, dtype="float32")})
     assert out["x"].shape == (5,)
+
+
+def test_elementwise_log_det_jac_follows_concatenation():
+    a = np.asarray([[0.5, 2.0], [1.5, 0.25]], dtype=np.float32)
+    b = np.asarray([[3, 4], [5, 6]], dtype=np.int32)
+    c = np.asarray([[2.0], [8.0]], dtype=np.float32)
+    data = {"a": a, "b": b, "c": c}
+    adapter = bf.Adapter().sqrt("c").log("a").concatenate(["b", "a", "c"], into="inference_variables")
+    adapter(data)
+
+    _, log_det_jac = adapter(data, log_det_jac=True, reduce_log_det_jac=False)
+    _, reduced = adapter(data, log_det_jac=True)
+
+    # keys without a Jacobian contribute zeros, in the order of the concatenation
+    expected = np.concatenate([np.zeros((2, 2)), -np.log(a), -0.5 * np.log(c) - np.log(2.0)], axis=-1)
+    assert "float" in str(keras.ops.dtype(log_det_jac["inference_variables"]))
+    assert_allclose(log_det_jac["inference_variables"], expected)
+    assert_allclose(reduced["inference_variables"], np.sum(expected, axis=-1))
+
+
+def test_elementwise_log_det_jac_follows_concatenation_axis():
+    a = np.random.uniform(0.5, 2.0, size=(2, 2, 3)).astype(np.float32)
+    b = np.random.uniform(0.5, 2.0, size=(2, 2, 3)).astype(np.float32)
+    adapter = bf.Adapter().log("a").concatenate(["a", "b"], into="x", axis=1)
+    adapter({"a": a, "b": b})
+
+    _, log_det_jac = adapter({"a": a, "b": b}, log_det_jac=True, reduce_log_det_jac=False)
+
+    assert_allclose(log_det_jac["x"], np.concatenate([-np.log(a), np.zeros_like(b)], axis=1))
+
+
+def test_elementwise_log_det_jac_follows_expand_dims_and_squeeze():
+    x = np.random.uniform(0.5, 2.0, size=(2, 3)).astype(np.float32)
+    adapter = bf.Adapter().log("x").expand_dims("x", axis=-1).scale("x", by=2.0).squeeze("x", axis=-1)
+
+    transformed, forward = adapter({"x": x}, log_det_jac=True, reduce_log_det_jac=False)
+    _, inverse = adapter(transformed, inverse=True, log_det_jac=True, reduce_log_det_jac=False)
+
+    expected = -np.log(x) + np.log(2.0)
+    assert_allclose(forward["x"], expected)
+    assert_allclose(inverse["x"], -expected)
+
+
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_coupled_log_det_jac_is_summed_without_broadcasting(batch_size):
+    # one value per batch element must never be broadcast over the coordinates of another
+    # contribution, e.g. shapes (1,) and (1, 2) for a single data set
+    w = np.random.dirichlet(np.ones(3), size=batch_size).astype(np.float32)
+    s = np.random.uniform(0.5, 2.0, size=(batch_size, 2)).astype(np.float32)
+    data = {"w": w, "s": s}
+    adapter = bf.Adapter().as_simplex("w").log("s").concatenate(["w", "s"], into="inference_variables")
+    adapter(data)
+
+    _, log_det_jac = adapter(data, log_det_jac=True, reduce_log_det_jac=False)
+    _, reduced = adapter(data, log_det_jac=True)
+    _, simplex_only = bf.Adapter().as_simplex("w")({"w": w}, log_det_jac=True)
+
+    assert keras.ops.shape(log_det_jac["inference_variables"]) == (batch_size,)
+    assert_allclose(log_det_jac["inference_variables"], reduced["inference_variables"])
+    expected = keras.ops.convert_to_numpy(simplex_only["w"]) - np.sum(np.log(s), axis=-1)
+    assert_allclose(reduced["inference_variables"], expected)

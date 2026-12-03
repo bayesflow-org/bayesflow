@@ -4,6 +4,7 @@ import pytest
 
 from bayesflow.adapters import Adapter
 from bayesflow.estimators import BasicEstimator
+from bayesflow.networks import InferenceNetwork
 from bayesflow.distributions import DiagonalNormal, DiagonalStudentT, Mixture
 from bayesflow.networks.helpers.standardization.standardize import Standardize
 
@@ -363,3 +364,98 @@ def test_standardize_nested_density_masks_follow_each_leaf():
     expected_b = np.full((2,), -np.sum(np.log(std_b[1:]), dtype=np.float32), dtype=np.float32)
     np.testing.assert_allclose(_numpy(actual["a"]), expected_a, rtol=0.0, atol=1e-6)
     np.testing.assert_allclose(_numpy(actual["b"]), expected_b, rtol=0.0, atol=1e-6)
+
+
+class ZeroDensityNetwork(InferenceNetwork):
+    """Base density of zero everywhere, so ``log_prob`` consists only of Jacobian terms."""
+
+    def _forward(self, x, conditions=None, density=False, training=False, **kwargs):
+        if density:
+            return x, keras.ops.zeros(keras.ops.shape(x)[:-1], dtype=x.dtype)
+        return x
+
+    def _inverse(self, z, conditions=None, density=False, training=False, **kwargs):
+        if density:
+            return z, keras.ops.zeros(keras.ops.shape(z)[:-1], dtype=z.dtype)
+        return z
+
+
+def _zero_density_estimator(adapter, data):
+    estimator = BasicEstimator(inference_network=ZeroDensityNetwork(), adapter=adapter, standardize=None)
+    estimator.adapter(data)
+    return estimator
+
+
+@pytest.mark.parametrize(
+    "theta, fixed_target_mask",
+    [
+        ([[0.5, 2.0, 4.0], [1.5, 0.25, 3.0]], [[1.0, 0.0, 1.0], [1.0, 1.0, 0.0]]),
+        ([[0.5, 2.0, 4.0]], [[0.0, 1.0, 1.0]]),
+        ([[0.5, 2.0, 4.0], [1.5, 0.25, 3.0], [2.5, 0.75, 1.0]], [[1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 0.0]]),
+        ([[0.0, 2.0, 4.0]], [[0.0, 1.0, 1.0]]),
+    ],
+    ids=["batch", "single", "square", "fixed_on_boundary"],
+)
+def test_estimator_excludes_adapter_jacobian_of_fixed_targets(theta, fixed_target_mask):
+    theta = np.asarray(theta, dtype=np.float32)
+    fixed_target_mask = np.asarray(fixed_target_mask, dtype=np.float32)
+    estimator = _zero_density_estimator(Adapter().log("inference_variables"), {"inference_variables": theta})
+
+    actual = estimator.log_prob(
+        {"inference_variables": theta},
+        to_numpy=False,
+        fixed_target_mask=fixed_target_mask,
+    )
+
+    with np.errstate(divide="ignore"):
+        expected = -np.sum(np.where(fixed_target_mask > 0, np.log(theta), 0.0), axis=-1)
+    np.testing.assert_allclose(_numpy(actual), expected, rtol=1e-6, atol=1e-6)
+
+
+def test_estimator_adapter_jacobian_follows_concatenated_keys():
+    data = {
+        "a": np.asarray([[0.5, 2.0], [1.5, 0.25]], dtype=np.float32),
+        "b": np.asarray([[3.0], [4.0]], dtype=np.float32),
+        "c": np.asarray([[2.0], [8.0]], dtype=np.float32),
+    }
+    adapter = Adapter().sqrt("c").log("a").concatenate(["b", "a", "c"], into="inference_variables")
+    estimator = _zero_density_estimator(adapter, data)
+    fixed_target_mask = np.asarray([[1.0, 0.0, 1.0, 1.0], [0.0, 1.0, 1.0, 0.0]], dtype=np.float32)
+
+    actual = estimator.log_prob(data, to_numpy=False, fixed_target_mask=fixed_target_mask)
+    unmasked = estimator.log_prob(data, to_numpy=False)
+
+    per_coordinate = np.concatenate(
+        [np.zeros_like(data["b"]), -np.log(data["a"]), -0.5 * np.log(data["c"]) - np.log(2.0)],
+        axis=-1,
+    )
+    np.testing.assert_allclose(_numpy(actual), np.sum(per_coordinate * fixed_target_mask, axis=-1), rtol=1e-6)
+    np.testing.assert_allclose(_numpy(unmasked), np.sum(per_coordinate, axis=-1), rtol=1e-6)
+    np.testing.assert_allclose(
+        _numpy(estimator.log_prob(data, to_numpy=False, fixed_target_mask=np.ones((2, 4), dtype=np.float32))),
+        _numpy(unmasked),
+        rtol=1e-6,
+    )
+
+
+def test_estimator_rejects_fixed_targets_with_coupled_adapter_transform():
+    data = {
+        "w": np.asarray([[0.2, 0.3, 0.5], [0.6, 0.1, 0.3]], dtype=np.float32),
+        "s": np.asarray([[0.5, 2.0], [1.5, 0.25]], dtype=np.float32),
+    }
+    adapter = Adapter().as_simplex("w").log("s").concatenate(["w", "s"], into="inference_variables")
+    estimator = _zero_density_estimator(adapter, data)
+
+    _, log_det_jac = adapter(data, log_det_jac=True)
+    np.testing.assert_allclose(
+        _numpy(estimator.log_prob(data, to_numpy=False)),
+        _numpy(log_det_jac["inference_variables"]),
+        rtol=1e-6,
+    )
+
+    with pytest.raises(ValueError, match="cannot be restricted"):
+        estimator.log_prob(
+            data,
+            to_numpy=False,
+            fixed_target_mask=np.asarray([[1.0, 1.0, 0.0, 1.0]] * 2, dtype=np.float32),
+        )

@@ -26,7 +26,10 @@ class ZeroDensity:
 
 def densities(simulator):
     if "hypers" in simulator.graph:
-        return {"prior": simulator.prior, "likelihood": simulator.likelihood}
+        return {
+            "prior": simulator.log_prob_fn(nodes=["hypers", "locals", "shared"]),
+            "likelihood": simulator.log_prob_fn(nodes=["y"]),
+        }
 
     density = ZeroDensity(simulator.graph)
 
@@ -76,8 +79,8 @@ def test_save_and_load(tmp_path, two_level_simulator):
     posterior = posterior_for(two_level_simulator)
     sc_estimator = SemiSupervisedEstimator(
         estimators={
-            "prior": two_level_simulator.prior,
-            "likelihood": two_level_simulator.likelihood,
+            "prior": two_level_simulator.log_prob_fn(nodes=["hypers", "locals", "shared"]),
+            "likelihood": two_level_simulator.log_prob_fn(nodes=["y"]),
             "posterior": posterior,
         }
     )

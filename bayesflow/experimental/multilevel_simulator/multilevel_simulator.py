@@ -101,21 +101,22 @@ class MultilevelSimulator:
         """
         self.graph.add_edge(from_node, to_node)
 
-    @property
-    def prior(self) -> "GraphDensity":
+    def log_prob_fn(self, nodes: list[str]) -> "GraphDensity":
         """
-        The prior density of all latent nodes, from their ``log_prob_fn``.
-        """
-        latent = [node for node in nx.lexicographical_topological_sort(self.graph) if self.graph.out_degree(node) > 0]
+        Returns the joint density of the selected nodes, given the values of their parents.
 
-        return GraphDensity(self.graph, latent)
+        Parameters
+        ----------
+        nodes : list[str]
+            The nodes whose ``log_prob_fn`` are summed.
 
-    @property
-    def likelihood(self) -> "GraphDensity":
+        Returns
+        -------
+        GraphDensity
+            A density object with a ``log_prob`` method that takes a batch as returned by ``to_batch``
+            and sums over the selected nodes only.
         """
-        The likelihood of all data nodes given the latent nodes, from their ``log_prob_fn``.
-        """
-        return GraphDensity(self.graph, data_nodes(self.graph))
+        return GraphDensity(self.graph, nodes)
 
     def sample(self, num_datasets: int, meta: dict[str, Any] | None = None) -> GraphSamples:
         """
@@ -164,7 +165,7 @@ class GraphDensity:
     """
     The joint density of some nodes of a MultilevelSimulator, given their parents.
 
-    Created by ``MultilevelSimulator.prior`` and ``MultilevelSimulator.likelihood``.
+    Created by ``MultilevelSimulator.log_prob_fn``.
 
     Parameters
     ----------

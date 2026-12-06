@@ -38,22 +38,21 @@ def expected_log_probs(data):
 def test_prior_and_likelihood_match_scipy(two_level_simulator):
     data = two_level_simulator.sample(3)
     batch = to_batch(data, two_level_simulator.graph.expand().invert())
+    prior_density = two_level_simulator.log_prob_fn(nodes=["hypers", "locals", "shared"])
+    likelihood_density = two_level_simulator.log_prob_fn(nodes=["y"])
 
     prior, likelihood = expected_log_probs(data)
 
-    np.testing.assert_allclose(
-        keras.ops.convert_to_numpy(two_level_simulator.prior.log_prob(**batch)), prior, rtol=1e-5
-    )
-    np.testing.assert_allclose(
-        keras.ops.convert_to_numpy(two_level_simulator.likelihood.log_prob(**batch)), likelihood, rtol=1e-5
-    )
+    np.testing.assert_allclose(keras.ops.convert_to_numpy(prior_density.log_prob(**batch)), prior, rtol=1e-5)
+    np.testing.assert_allclose(keras.ops.convert_to_numpy(likelihood_density.log_prob(**batch)), likelihood, rtol=1e-5)
 
 
 def test_log_prob_of_copies_matches_original(two_level_simulator):
     batch = to_batch(two_level_simulator.sample(2), two_level_simulator.graph.expand().invert())
     copies = 3
 
-    for density in (two_level_simulator.prior, two_level_simulator.likelihood):
+    for nodes in (["hypers", "locals", "shared"], ["y"]):
+        density = two_level_simulator.log_prob_fn(nodes=nodes)
         log_prob = keras.ops.convert_to_numpy(density.log_prob(**batch))
         tiled = keras.ops.convert_to_numpy(density.log_prob(**tile_batch(batch, copies)))
 
@@ -67,4 +66,4 @@ def test_missing_log_prob_fn_raises():
     simulator.add_edge("hypers", "locals")
 
     with pytest.raises(ValueError, match="hypers"):
-        simulator.prior
+        simulator.log_prob_fn(nodes=["hypers", "locals"])

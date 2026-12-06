@@ -117,7 +117,7 @@ from . import (
 )
 
 from .adapters import Adapter
-from .datasets import OfflineDataset, OnlineDataset, DiskDataset, EnsembleDataset
+from .datasets import OfflineDataset, OnlineDataset, DiskDataset, H5Dataset, EnsembleDataset
 from .estimators import (
     Estimator,
     BasicEstimator,

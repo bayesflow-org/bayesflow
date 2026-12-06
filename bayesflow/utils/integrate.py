@@ -720,7 +720,7 @@ def two_step_adaptive_step(
         state: Current state, mapping variable names to tensors.
         time: Current time scalar tensor.
         step_size: Time increment dt.
-        noise: Mapping of variable names to dW noise tensors (pre-scaled by sqrt(dt)).
+        noise: Mapping of variable names to standard normal noise tensors (scaled by sqrt(|dt|) inside).
         last_state: Previous state for error estimation.
         use_adaptive_step_size: Whether to adapt step size.
         min_step_size: Minimum allowed step size.
@@ -826,23 +826,10 @@ def two_step_adaptive_step(
         return state_heun, time_mid, step_size
 
 
-def compute_levy_area(
-    state: StateDict, diffusion: StateDict, noise: StateDict, noise_aux: StateDict, step_size: ArrayLike
-) -> StateDict:
-    step_size_abs = keras.ops.abs(step_size)
-    sqrt_step_size = keras.ops.sqrt(step_size_abs)
-    inv_sqrt3 = keras.ops.cast(1.0 / np.sqrt(3.0), dtype=keras.ops.dtype(step_size_abs))
-
-    # Build Lévy area H_k from w_k and Z_k
-    H = {}
-    for k in state.keys():
-        if k in diffusion:
-            term1 = 0.5 * step_size_abs * noise[k]
-            term2 = 0.5 * step_size_abs * sqrt_step_size * inv_sqrt3 * noise_aux[k]
-            H[k] = term1 + term2
-        else:
-            H[k] = keras.ops.zeros_like(state[k])
-    return H
+def compute_levy_area(state: StateDict, diffusion: StateDict, noise_aux: StateDict, step_size: ArrayLike) -> StateDict:
+    # space-time Lévy area H ~ N(0, |h| / 12), independent of W (Foster et al., 2023)
+    scale = keras.ops.sqrt(keras.ops.abs(step_size) / 12.0)
+    return {k: scale * noise_aux[k] if k in diffusion else keras.ops.zeros_like(state[k]) for k in state}
 
 
 def sea_step(
@@ -881,7 +868,7 @@ def sea_step(
     diffusion = diffusion_fn(time, **filter_kwargs(state, diffusion_fn))
     sqrt_step_size = keras.ops.sqrt(keras.ops.abs(step_size))
 
-    la = compute_levy_area(state=state, diffusion=diffusion, noise=noise, noise_aux=noise_aux, step_size=step_size)
+    la = compute_levy_area(state=state, diffusion=diffusion, noise_aux=noise_aux, step_size=step_size)
 
     # Build shifted state: X_shift = X + g * (0.5 * ΔW + ΔH)
     shifted_state = {}
@@ -929,7 +916,7 @@ def shark_step(
                      + g(ỹ_{k+5/6}) ( 3/5 W_k -  6/5 H_k )
 
         with
-            H_k = 0.5 * |h| * W_k + (|h| ** 1.5) / (2 * sqrt(3)) * Z_k
+            H_k = sqrt(|h| / 12) * Z_k ~ N(0, |h| / 12), independent of W_k
 
     [1] Foster et al., "High order splitting methods for SDEs satisfying a commutativity condition" (2023)
 
@@ -953,7 +940,7 @@ def shark_step(
 
     diffusion = diffusion_fn(t, **filter_kwargs(state, diffusion_fn))
 
-    la = compute_levy_area(state=state, diffusion=diffusion, noise=noise, noise_aux=noise_aux, step_size=step_size)
+    la = compute_levy_area(state=state, diffusion=diffusion, noise_aux=noise_aux, step_size=step_size)
 
     # === 1) shifted initial state ===
     y_tilde_k = {}
@@ -1023,11 +1010,13 @@ def _apply_corrector(
     corrector_noise_history: StateDict | None,
     seed: keras.random.SeedGenerator,
     step_size_factor: ArrayLike = 0.01,
-    noise_schedule=None,
     state_projection_fn: Optional[Callable] = None,
     state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
     """Helper function to apply corrector steps [1].
+
+    The step size is e = 2 * (r * ||z|| / ||score||)^2, with the norms taken per sample and averaged over the
+    batch as in [1].
 
     [1] Song et al., "Score-Based Generative Modeling through Stochastic Differential Equations" (2020)
     """
@@ -1040,18 +1029,16 @@ def _apply_corrector(
         score = _apply_state_projection(score, state_update_projection_fn)
         _z_corr = _apply_state_projection(_z_corr, state_update_projection_fn)
 
-        log_snr_t = noise_schedule.log_snr(t=new_time, training=False)
-        alpha_t, _ = noise_schedule.get_alpha_sigma(log_snr_t=log_snr_t)
-
         for k in new_state.keys():
             if k in score:
-                # Calculate required norms for Langevin step
-                z_norm = keras.ops.norm(_z_corr[k], axis=-1, keepdims=True)
-                score_norm = keras.ops.norm(score[k], axis=-1, keepdims=True)
+                # per-sample norms averaged over the batch
+                batch_size = keras.ops.shape(score[k])[0]
+                z_norm = keras.ops.mean(keras.ops.norm(keras.ops.reshape(_z_corr[k], (batch_size, -1)), axis=-1))
+                score_norm = keras.ops.mean(keras.ops.norm(keras.ops.reshape(score[k], (batch_size, -1)), axis=-1))
                 score_norm = keras.ops.maximum(score_norm, 1e-8)
 
                 # Compute step size for the Langevin update
-                e = 2.0 * alpha_t * (step_size_factor * z_norm / score_norm) ** 2
+                e = 2.0 * (step_size_factor * z_norm / score_norm) ** 2
 
                 # Annealed Langevin Dynamics update
                 new_state[k] = new_state[k] + e * score[k] + keras.ops.sqrt(2.0 * e) * _z_corr[k]
@@ -1074,7 +1061,6 @@ def integrate_stochastic_fixed(
     corrector_noise_history: StateDict | None,
     seed: keras.random.SeedGenerator,
     corrector_steps: int = 0,
-    noise_schedule=None,
     state_projection_fn: Optional[Callable] = None,
     state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
@@ -1131,7 +1117,6 @@ def integrate_stochastic_fixed(
                 i=_i,
                 corrector_steps=corrector_steps,
                 score_fn=score_fn,
-                noise_schedule=noise_schedule,
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
@@ -1168,7 +1153,6 @@ def integrate_stochastic_adaptive(
     seed: keras.random.SeedGenerator,
     corrector_noise_history: StateDict | None,
     corrector_steps: int = 0,
-    noise_schedule=None,
     state_projection_fn: Optional[Callable] = None,
     state_update_projection_fn: Optional[Callable] = None,
 ) -> StateDict:
@@ -1230,7 +1214,6 @@ def integrate_stochastic_adaptive(
                 i=_i,
                 corrector_steps=corrector_steps,
                 score_fn=score_fn,
-                noise_schedule=noise_schedule,
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed_body,
@@ -1255,7 +1238,7 @@ def integrate_stochastic_adaptive(
         noise_final = generate_noise(final_state, seed=seed)
         noise_final = _apply_state_projection(noise_final, state_update_projection_fn)
         noise_extra_final = None
-        if z_extra_history is not None and len(z_extra_history) > 0:
+        if z_extra_history is not None:
             noise_extra_final = generate_noise(final_state, seed=seed)
             noise_extra_final = _apply_state_projection(noise_extra_final, state_update_projection_fn)
 
@@ -1365,7 +1348,6 @@ def integrate_langevin(
                 i=_i,
                 corrector_steps=corrector_steps,
                 score_fn=score_fn,
-                noise_schedule=noise_schedule,
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
@@ -1719,7 +1701,7 @@ def integrate_stochastic(
     steps : int or {'adaptive'}, optional
         Number of integration steps for fixed-step integration, or ``'adaptive'``
         to enable adaptive step sizing. Adaptive integration is only supported by
-        the ``'shark'`` method. Default is ``100``.
+        the ``'euler_maruyama'`` and ``'two_step_adaptive'`` methods. Default is ``100``.
     method : str, optional
         Integration method to use (e.g., ``'euler_maruyama'`` or ``'shark'``).
         Default is ``'euler_maruyama'``.
@@ -1735,8 +1717,7 @@ def integrate_stochastic(
     corrector_steps : int, optional
         Number of corrector steps applied after each predictor step. Default is ``0``.
     noise_schedule : object, optional
-        Noise schedule object used to compute ``alpha_t`` during the corrector step.
-        Required if ``corrector_steps > 0``.
+        Noise schedule object. Required for the ``'langevin'`` method.
     step_size_factor : array-like, optional
         Scaling factor applied to the corrector step size. Default is ``0.01``.
     state_projection_fn : Callable, optional
@@ -1803,8 +1784,8 @@ def integrate_stochastic(
     # Pre-generate corrector noise if requested
     corrector_noise_history = None
     if corrector_steps > 0:
-        if score_fn is None or noise_schedule is None:
-            raise ValueError("Please provide both score_fn and noise_schedule when using corrector_steps > 0.")
+        if score_fn is None:
+            raise ValueError("Please provide score_fn when using corrector_steps > 0.")
         if keras.config.backend() == "jax":
             corrector_noise_history = {}
             for key, val in state.items():
@@ -1893,7 +1874,6 @@ def integrate_stochastic(
                 z_extra_history=z_extra_history,
                 corrector_steps=corrector_steps,
                 score_fn=score_fn,
-                noise_schedule=noise_schedule,
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,
@@ -1913,7 +1893,6 @@ def integrate_stochastic(
                 z_extra_history=z_extra_history,
                 corrector_steps=corrector_steps,
                 score_fn=score_fn,
-                noise_schedule=noise_schedule,
                 step_size_factor=step_size_factor,
                 corrector_noise_history=corrector_noise_history,
                 seed=seed,

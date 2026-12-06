@@ -4,7 +4,7 @@ import pytest
 
 from bayesflow.adapters import Adapter
 from bayesflow.experimental.multilevel_estimator import MultilevelDataset, MultilevelEstimator
-from bayesflow.experimental.self_consistency import MultiDataset, SelfConsistencyLoss, SemiSupervisedEstimator
+from bayesflow.experimental.self_consistency import CompositeDataset, SelfConsistencyLoss, SemiSupervisedEstimator
 from bayesflow.networks import CouplingFlow
 from tests.utils import assert_models_equal
 
@@ -64,7 +64,7 @@ def test_fit_with_unbuilt_posterior(simulator):
         estimator_metrics={"labeled": ["posterior"]},
         composite_metrics={"unlabeled": SelfConsistencyLoss(num_samples=3)},
     )
-    dataset = MultiDataset(
+    dataset = CompositeDataset(
         labeled=MultilevelDataset(simulator.sample(8), posterior.graph, batch_size=4),
         unlabeled=MultilevelDataset(simulator.sample(2), posterior.graph, batch_size=2),
     )
@@ -84,7 +84,7 @@ def test_save_and_load(tmp_path, two_level_simulator):
             "posterior": posterior,
         }
     )
-    dataset = MultiDataset(
+    dataset = CompositeDataset(
         labeled=MultilevelDataset(two_level_simulator.sample(8), posterior.graph, batch_size=4),
         unlabeled=MultilevelDataset(two_level_simulator.sample(2), posterior.graph, batch_size=2),
     )

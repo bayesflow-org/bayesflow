@@ -8,7 +8,7 @@ from .latent_inference_network import LatentInferenceNetwork
 from .mean_flow import MeanFlow
 from .multilevel_simulator import MultilevelSimulator, from_table
 from .multilevel_estimator import MultilevelEstimator, MultilevelEncoder
-from .self_consistency import SemiSupervisedEstimator, SelfConsistencyLoss, MultiDataset
+from .self_consistency import SemiSupervisedEstimator, SelfConsistencyLoss, CompositeDataset
 
 from ..utils._docs import _add_imports_to_all
 

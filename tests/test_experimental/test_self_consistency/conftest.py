@@ -1,4 +1,4 @@
-from bayesflow.experimental.self_consistency import SemiSupervisedEstimator, MultiDataset
+from bayesflow.experimental.self_consistency import SemiSupervisedEstimator, CompositeDataset
 import numpy as np
 import pytest
 import keras
@@ -36,7 +36,7 @@ def unlabeled_dataset(simulator):
 
 @pytest.fixture()
 def dataset(labeled_dataset, unlabeled_dataset):
-    return MultiDataset(labeled=labeled_dataset, unlabeled=unlabeled_dataset)
+    return CompositeDataset(labeled=labeled_dataset, unlabeled=unlabeled_dataset)
 
 
 @pytest.fixture()

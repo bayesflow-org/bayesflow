@@ -164,6 +164,8 @@ def classifier_two_sample_test(
         widths = 2 ** int(np.ceil(np.log2(10 * input_dims)))
         mlp_widths = [widths, widths]
 
+    skip_validation = cross_validation_splits <= 1 and validation_split == 0
+
     rng = np.random.default_rng(seed)
     split_kwargs = {
         # With conditions, the classifier gets the index of the condition of every sample and looks it up
@@ -189,12 +191,14 @@ def classifier_two_sample_test(
     }
 
     folds = fit_splits(split_labels=labels, **split_kwargs)
-    results = summarize(folds)
-    results |= _conformal_results(folds, rng)
-    if num_draws > 1:
-        results |= _sbc_results(folds, num_draws, rng)
-    if num_permutations > 0:
-        results["permutation_p_values"] = _permutation_p_values(results, labels, num_permutations, split_kwargs)
+    results = {}
+    if not skip_validation:
+        results = summarize(folds)
+        results |= _conformal_results(folds, rng)
+        if num_draws > 1:
+            results |= _sbc_results(folds, num_draws, rng)
+        if num_permutations > 0:
+            results["permutation_p_values"] = _permutation_p_values(results, labels, num_permutations, split_kwargs)
 
     results["classifiers"] = [fold["classifier"] for fold in folds]
     results["histories"] = [fold["history"] for fold in folds]
@@ -522,6 +526,9 @@ def fit_splits(
             # Training rows in random order
             order = rng.permutation(len(labels_train))
             model.fit(data_train[order], labels_train[order])
+            if len(val_idx) == 0:
+                folds.append({"history": None, "classifier": model})
+                continue
             # Column of the target class (label 1)
             predictions = model.predict_proba(data_val)[:, list(model.classes_).index(1)]
             evaluation = keras.metrics.get("binary_accuracy" if metric == "accuracy" else metric)
@@ -569,6 +576,10 @@ def fit_splits(
                 history = model.fit(**fit_kwargs)
         else:
             history = model.fit(**fit_kwargs)
+
+        if len(val_idx) == 0:
+            folds.append({"history": history.history, "classifier": model})
+            continue
 
         # Metric and classifier scores on the held-out fold
         evaluation = model.evaluate(data_val, labels_val, verbose=0, return_dict=True)
@@ -664,7 +675,7 @@ def _make_splits(
         if cross_validation_splits > 1:
             validation_groups = np.array_split(group_ids, cross_validation_splits)
         else:
-            validation_groups = [group_ids[: max(1, int(round(len(group_ids) * validation_split)))]]
+            validation_groups = [group_ids[: _num_validation(len(group_ids), validation_split)]]
 
         splits = []
         for val_groups in validation_groups:
@@ -690,7 +701,7 @@ def _make_splits(
             np.concatenate([folds[i] for folds in class_folds]) for i in range(cross_validation_splits)
         ]
     else:
-        num_validation = [max(1, int(round(len(indices) * validation_split))) for indices in class_indices]
+        num_validation = [_num_validation(len(indices), validation_split) for indices in class_indices]
         validation_indices = [np.concatenate([indices[:num] for indices, num in zip(class_indices, num_validation)])]
 
     splits = []
@@ -701,6 +712,11 @@ def _make_splits(
         # selecting the validation split used for early stopping
         splits.append((rng.permutation(np.where(mask)[0]), val_idx))
     return splits
+
+
+def _num_validation(num: int, validation_split: float) -> int:
+    """Number of held-out units: none for ``validation_split=0``, else at least one."""
+    return 0 if validation_split == 0 else max(1, int(round(num * validation_split)))
 
 
 class _ConditionLookup(keras.layers.Layer):

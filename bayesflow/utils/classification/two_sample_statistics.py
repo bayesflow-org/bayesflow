@@ -101,3 +101,35 @@ def conformal_test(
 
     statistic = (0.5 - np.mean(conformal_p_values)) / standard_error
     return statistic, norm.sf(statistic)
+
+
+def witness_test(
+    target_scores: np.ndarray,
+    estimate_scores: np.ndarray,
+    seed: int | np.random.Generator | None = None,
+    groups: tuple[np.ndarray, np.ndarray] | None = None,
+    num_permutations: int = 1000,
+) -> tuple[float, float]:
+    """
+    Witness test of Kübler et al. (2023): the mean held-out classifier probability of the targets minus that of
+    the estimates, against its permutation distribution.
+
+    ``groups`` gives the condition of every target and estimate score (joint C2ST); scores are then only permuted
+    within a condition.
+    """
+    rng = np.random.default_rng(seed)
+    statistic = np.mean(target_scores) - np.mean(estimate_scores)
+    if groups is None:
+        scores, num_targets = np.r_[target_scores, estimate_scores], len(target_scores)
+        null_targets = np.array([rng.permutation(scores)[:num_targets].sum() for _ in range(num_permutations)])
+        num_estimates = len(estimate_scores)
+    else:
+        # one row per condition: its target score, then the scores of its draws
+        draws = estimate_scores[np.argsort(groups[1], kind="stable")].reshape(len(target_scores), -1)
+        scores = np.c_[target_scores[np.argsort(groups[0])], draws]
+        # under the null, any score of a condition is equally likely to be its target's
+        chosen = rng.integers(scores.shape[1], size=(num_permutations, len(scores)))
+        null_targets = scores[np.arange(len(scores)), chosen].sum(axis=1)
+        num_targets, num_estimates = len(scores), draws.size
+    null = null_targets / num_targets - (scores.sum() - null_targets) / num_estimates
+    return statistic, (1 + np.sum(null >= statistic)) / (num_permutations + 1)

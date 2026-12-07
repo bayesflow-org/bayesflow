@@ -310,7 +310,7 @@ def test_classifier_two_sample_test_conditions():
     results = c2st(
         estimates=bad_draws[:3], targets=theta[:3], conditions=x[:3], cross_validation_splits=3, max_epochs=1
     )
-    assert "conformal_p_value" not in results and "score" in results
+    assert "conformal_p_value" not in results and "score" in results and "witness_p_value" in results
 
     # training on a single draw per condition, the held-out conditions are still evaluated with all draws
     results = c2st(
@@ -447,13 +447,18 @@ def test_classifier_two_sample_test_statistics():
 
     # the splits are stratified, disjoint from the training data and cover all samples
     labels = np.r_[np.zeros(97), np.ones(103)]
-    for splits in (_make_splits(labels, 1, 0.5, rng), _make_splits(labels, 4, 0.5, rng)):
-        for train_idx, val_idx in splits:
-            assert len(np.intersect1d(train_idx, val_idx)) == 0
-            assert len(train_idx) + len(val_idx) == len(labels)
+    for splits in (_make_splits(labels, 1, 0.5, rng, None, 0.2), _make_splits(labels, 4, 0.5, rng, None, 0.2)):
+        for train_idx, stop_idx, val_idx in splits:
+            assert len(np.unique(np.r_[train_idx, stop_idx, val_idx])) == len(labels)
             assert labels[val_idx].mean() == pytest.approx(labels.mean(), abs=0.05)
-    all_val = np.concatenate([val_idx for _, val_idx in _make_splits(labels, 4, 0.5, rng)])
+            assert labels[stop_idx].mean() == pytest.approx(labels.mean(), abs=0.05)
+    all_val = np.concatenate([val_idx for *_, val_idx in _make_splits(labels, 4, 0.5, rng)])
     assert len(np.unique(all_val)) == len(labels)
+
+    # the early stopping rows are stratified as well
+    unbalanced = np.r_[np.zeros(150), np.ones(50)]
+    for _, stop_idx, _ in _make_splits(unbalanced, 1, 0, rng, early_stopping_split=0.2):
+        assert len(stop_idx) == 40 and unbalanced[stop_idx].sum() == 10
 
     def rejection_rate(shift, num_reps):
         rejected = 0
@@ -496,19 +501,38 @@ def test_classifier_two_sample_test_statistics():
     assert lower <= grouped_rejection_rate(1000) <= upper
     assert grouped_rejection_rate(1000, grouped=False) < lower
 
+    # the witness test is exact under the null, also within correlated conditions, and detects a shift
+    from bayesflow.utils.classification.two_sample_statistics import witness_test
+
+    def witness_rejection_rate(num_reps, shift=0.0, grouped=False, n=50, draws=3, rho=0.8):
+        rejected = []
+        for _ in range(num_reps):
+            shared = np.sqrt(rho) * rng.normal(size=(n, 1))
+            reference = (shared + np.sqrt(1 - rho) * rng.normal(size=(n, 1))).ravel() + shift
+            estimates = (shared + np.sqrt(1 - rho) * rng.normal(size=(n, draws))).ravel()
+            groups = (np.arange(n), np.repeat(np.arange(n), draws)) if grouped else None
+            rejected.append(witness_test(reference, estimates, rng, groups=groups, num_permutations=99)[1] <= 0.05)
+        return np.mean(rejected)
+
+    witness_lower, witness_upper = binom.ppf((0.0005, 0.9995), 500, 0.05) / 500
+    assert witness_lower <= witness_rejection_rate(500, grouped=True) <= witness_upper
+    assert witness_lower <= witness_rejection_rate(500, rho=0.0) <= witness_upper
+    assert witness_rejection_rate(20, shift=1.0, grouped=True) == 1.0
+    assert witness_rejection_rate(20, shift=1.0) == 1.0
+
     # grouped splits keep all samples of a condition together, and permutations stay within conditions
     from bayesflow.diagnostics.metrics.classifier_two_sample_test import _permute_labels
 
     groups = np.r_[np.repeat(np.arange(20), 3), np.arange(20)]
     labels = np.r_[np.zeros(60), np.ones(20)]
     for splits in (_make_splits(labels, 1, 0.5, rng, groups, 0.2), _make_splits(labels, 4, 0.5, rng, groups, 0.2)):
-        for train_idx, val_idx in splits:
-            assert len(np.intersect1d(groups[train_idx], groups[val_idx])) == 0
-            assert len(train_idx) + len(val_idx) == len(labels)
-            # the early stopping rows taken by keras share at most one group with the remaining training rows
-            split_at = int(np.floor(len(train_idx) * 0.8))
-            assert len(np.intersect1d(groups[train_idx[:split_at]], groups[train_idx[split_at:]])) <= 1
-    # the rows before the early stopping split are shuffled across groups
+        for train_idx, stop_idx, val_idx in splits:
+            assert len(np.unique(np.r_[train_idx, stop_idx, val_idx])) == len(labels)
+            # training, early stopping and held-out rows share no condition
+            for a, b in ((train_idx, val_idx), (train_idx, stop_idx), (stop_idx, val_idx)):
+                assert len(np.intersect1d(groups[a], groups[b])) == 0
+            assert len(stop_idx) > 0
+    # the training rows are shuffled across groups
     train_idx = _make_splits(labels, 1, 0.5, rng, groups, 0.2)[0][0]
     assert np.sum(np.diff(groups[train_idx]) != 0) > len(np.unique(groups[train_idx]))
     # SBC ranks of the classifier scores are uniform under the null and skewed if the targets score higher

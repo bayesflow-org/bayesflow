@@ -6,4 +6,5 @@ from .two_sample_statistics import (
     conformal_test,
     regression_statistic,
     sbc_ranks,
+    witness_test,
 )

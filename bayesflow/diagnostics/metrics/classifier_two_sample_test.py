@@ -16,6 +16,7 @@ from bayesflow.utils.classification.two_sample_statistics import (
     conformal_test,
     regression_statistic,
     sbc_ranks,
+    witness_test,
 )
 
 
@@ -49,8 +50,8 @@ def classifier_two_sample_test(
     the global regression statistic ``mean((m(x) - pi)^2)`` of [2], and the AUC, which is rank-based and
     therefore robust to weak, miscalibrated or overfit classifiers [3]. P-values are available from a
     label permutation test (``num_permutations``) and, for the AUC, from the conformal test of [3],
-    which calibrates the ranks of the held-out scores without re-training. With several posterior draws per
-    condition, the held-out classifier scores also give an SBC rank test [6].
+    which calibrates the ranks of the held-out scores without re-training, and from the witness test of [7].
+    With several posterior draws per condition, the held-out classifier scores also give an SBC rank test [6].
 
     [1] Lopez-Paz, D., & Oquab, M. (2016). Revisiting classifier two-sample tests. arXiv:1610.06545.
 
@@ -69,6 +70,9 @@ def classifier_two_sample_test(
     [6] Modrák, M., Moon, A. H., Kim, S., Bürkner, P., Huurre, N., Faltejsková, K., Gelman, A., & Vehtari, A.
     (2025). Simulation-based calibration checking for Bayesian computation: The choice of test quantities
     shapes sensitivity. Bayesian Analysis, 20(2), 461-488. https://doi.org/10.1214/23-BA1404
+
+    [7] Kübler, J. M., Stimper, V., Buchholz, S., Muandet, K., & Schölkopf, B. (2022). AutoML two-sample test.
+    NeurIPS 2022. arXiv:2206.08843.
 
     Parameters
     ----------
@@ -146,6 +150,7 @@ def classifier_two_sample_test(
         - ``regression_statistic``: the global regression statistic of [2].
         - ``classifiers``, ``histories``: the trained classifiers and their training histories.
         - ``conformal_statistic(s)``, ``conformal_p_value(s)``: the conformal test of [3].
+        - ``witness_statistic(s)``, ``witness_p_value(s)``: the witness test of [7].
         - ``sbc_log_gamma(s)``, ``sbc_p_value(s)``: with several draws per condition, the SBC rank test on the
           classifier scores. Use ``sbc_p_value`` for the overall test. The mean log gamma summarizes the folds.
         - ``permutation_p_values``: permutation p-values of ``score``, ``regression_statistic`` and ``auc``,
@@ -164,6 +169,9 @@ def classifier_two_sample_test(
         widths = 2 ** int(np.ceil(np.log2(10 * input_dims)))
         mlp_widths = [widths, widths]
 
+    for name, fraction in (("validation_split", validation_split), ("early_stopping_split", early_stopping_split)):
+        if not 0 <= fraction < 1:
+            raise ValueError(f"{name} must be in [0, 1), but found {fraction}.")
     skip_validation = cross_validation_splits <= 1 and validation_split == 0
 
     rng = np.random.default_rng(seed)
@@ -195,6 +203,7 @@ def classifier_two_sample_test(
     if not skip_validation:
         results = summarize(folds)
         results |= _conformal_results(folds, rng)
+        results |= _witness_results(folds, rng)
         if num_draws > 1:
             results |= _sbc_results(folds, num_draws, rng)
         if num_permutations > 0:
@@ -315,6 +324,22 @@ def _conformal_results(folds: list[dict], rng: np.random.Generator) -> dict:
         "conformal_statistics": statistics,
         "conformal_p_value": combine_p_values(p_values),
         "conformal_p_values": p_values,
+    }
+
+
+def _witness_results(folds: list[dict], rng: np.random.Generator) -> dict:
+    """Witness test of every split, with the p-values combined over the splits."""
+    statistics, p_values = [], []
+    for fold in folds:
+        score_groups = None if fold["groups"] is None else _split_by_label(fold, "groups")
+        statistic, p_value = witness_test(*_split_by_label(fold, "predictions"), rng, groups=score_groups)
+        statistics.append(statistic)
+        p_values.append(p_value)
+    return {
+        "witness_statistic": np.mean(statistics),
+        "witness_statistics": statistics,
+        "witness_p_value": combine_p_values(p_values),
+        "witness_p_values": p_values,
     }
 
 
@@ -483,19 +508,19 @@ def fit_splits(
     splits = _make_splits(
         split_labels, cross_validation_splits, validation_split, rng, groups, early_stopping_split, trainable
     )
-    for train_idx, val_idx in splits:
+    for train_idx, stop_idx, val_idx in splits:
         # Held-out rows in random order, so no classifier sees all estimates before the targets
         val_idx = rng.permutation(val_idx)
-        data_train, data_val = (
-            keras.tree.map_structure(lambda array: array[idx], data) for idx in (train_idx, val_idx)
+        data_train, data_stop, data_val = (
+            keras.tree.map_structure(lambda array: array[idx], data) for idx in (train_idx, stop_idx, val_idx)
         )
-        labels_train, labels_val = split_labels[train_idx], split_labels[val_idx]
+        labels_train, labels_stop, labels_val = (split_labels[idx] for idx in (train_idx, stop_idx, val_idx))
 
         # Weight the loss inversely to the class sizes, so that unequal sample sizes do not bias
         counts = np.bincount(labels_train.astype(int), minlength=2)
         class_weight = {label: len(labels_train) / (2 * max(count, 1)) for label, count in enumerate(counts)}
 
-        num_batches = int(np.ceil(len(train_idx) * (1 - early_stopping_split) / batch_size))
+        num_batches = int(np.ceil(len(train_idx) / batch_size))
         total_steps = num_batches * max_epochs
         warmup_steps = int(0.05 * max_epochs * num_batches)
         decay_steps = total_steps - warmup_steps
@@ -520,6 +545,9 @@ def fit_splits(
             num_parameters,
         )
         if _is_sklearn_classifier(model):
+            # No early stopping, so the early stopping rows are trained on as well
+            data_train = keras.tree.map_structure(lambda train, stop: np.r_[train, stop], data_train, data_stop)
+            labels_train = np.r_[labels_train, labels_stop]
             if conditions is not None:
                 # scikit-learn needs flat inputs, so every sample gets a copy of its condition;
                 data_train, data_val = (np.c_[params, conditions[index]] for params, index in (data_train, data_val))
@@ -547,10 +575,10 @@ def fit_splits(
             continue
 
         callbacks = []
-        if early_stopping_split > 0:
+        if len(stop_idx) > 0:
             callbacks.append(
                 keras.callbacks.EarlyStopping(
-                    monitor=f"val_{metric}",
+                    monitor="val_loss",
                     patience=patience,
                     restore_best_weights=True,
                     start_from_epoch=min_epochs,
@@ -563,7 +591,7 @@ def fit_splits(
             batch_size=batch_size,
             verbose=0,
             callbacks=callbacks,
-            validation_split=early_stopping_split,
+            validation_data=(data_stop, labels_stop) if len(stop_idx) > 0 else None,
             class_weight=class_weight,
             shuffle=False,
         )
@@ -655,8 +683,8 @@ def _make_splits(
     trainable: np.ndarray | None = None,
 ) -> list[tuple]:
     """
-    Stratified cross-validation or hold-out splits of the pooled samples, keeping groups together. With groups,
-    only rows in the ``trainable`` mask are used for training.
+    Stratified cross-validation or hold-out splits of the pooled samples into training, early stopping and held-out
+    rows, keeping groups together. With groups, only rows in the ``trainable`` mask are used for training.
     """
     # Every split needs held-out samples of both distributions, so of at least one condition
     if groups is not None:
@@ -681,15 +709,12 @@ def _make_splits(
         for val_groups in validation_groups:
             is_val = np.isin(groups, val_groups)
             train_idx = np.where(~is_val if trainable is None else ~is_val & trainable)[0]
-            position = rng.permutation(groups.max() + 1)
-            train_idx = train_idx[np.argsort(position[groups[train_idx]], kind="stable")]
-            # keras takes the last rows for early stopping: keep whole groups there, so it separates at most one
-            # group from its training rows, and shuffle all rows before them, so batches mix conditions
-            num_train = len(train_idx) - int(np.ceil(len(train_idx) * early_stopping_split))
-            if num_train < len(train_idx):
-                num_train = np.argmax(groups[train_idx] == groups[train_idx[num_train]])
-            train_idx = np.r_[rng.permutation(train_idx[:num_train]), train_idx[num_train:]]
-            splits.append((train_idx, np.where(is_val)[0]))
+            # Early stopping holds out whole groups as well
+            train_groups = rng.permutation(np.unique(groups[train_idx]))
+            stop_groups = train_groups[: _num_validation(len(train_groups), early_stopping_split)]
+            is_stop = np.isin(groups[train_idx], stop_groups)
+            # keras is called with shuffle=False, so the training rows are shuffled here to mix conditions in batches
+            splits.append((rng.permutation(train_idx[~is_stop]), train_idx[is_stop], np.where(is_val)[0]))
         return splits
 
     # Permute indices of each class separately to ensure stratification
@@ -708,9 +733,12 @@ def _make_splits(
     for val_idx in validation_indices:
         mask = np.ones(len(labels), dtype=bool)
         mask[val_idx] = False
-        # the training indices need to be shuffled, since keras does not shuffle before
-        # selecting the validation split used for early stopping
-        splits.append((rng.permutation(np.where(mask)[0]), val_idx))
+        # Early stopping rows, stratified by label
+        train_classes = [rng.permutation(np.where(mask & (labels == label))[0]) for label in (0, 1)]
+        stop_idx = np.concatenate([idx[: _num_validation(len(idx), early_stopping_split)] for idx in train_classes])
+        mask[stop_idx] = False
+        # keras is called with shuffle=False, so the training rows are shuffled here
+        splits.append((rng.permutation(np.where(mask)[0]), stop_idx, val_idx))
     return splits
 
 

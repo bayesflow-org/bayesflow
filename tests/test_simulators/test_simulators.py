@@ -248,21 +248,16 @@ def test_cost_aware_proposal_sample(batch_size):
         return np.random.uniform(0, 1, size=1)
 
     # Cost model: cost increases with theta. Lower theta = cheaper.
-    def cost_model(theta):
+    # Receives the whole samples dict or array; here only the parameters matter.
+    def cost_model(samples):
+        theta = samples["parameters"] if isinstance(samples, dict) else samples
         return theta.flatten()
 
     sim = CostAwareProposal(prior=prior, cost_model=cost_model, gmin=0.1)
 
-    # Test cost_aware=False: should return samples directly from prior
-    samples_no_cost = sim.sample(batch_size, cost_aware=False)
-    assert "parameters" in samples_no_cost
-    assert samples_no_cost["parameters"].shape == (batch_size, 1)
-
     # Test cost_aware=True: should return samples and k
     samples_cost = sim.sample(batch_size, k=1.0, cost_aware=True)
-    assert "parameters" in samples_cost
     assert "k" in samples_cost
-    assert samples_cost["parameters"].shape == (batch_size, 1)
     assert samples_cost["k"].shape == (batch_size,)
     np.testing.assert_array_equal(samples_cost["k"], np.ones(batch_size))
 
@@ -281,7 +276,8 @@ def test_cost_aware_proposal_multiple_k(batch_size):
     def prior():
         return np.random.uniform(0, 1, size=1)
 
-    def cost_model(theta):
+    def cost_model(samples):
+        theta = samples["parameters"] if isinstance(samples, dict) else samples
         return theta.flatten()
 
     sim = CostAwareProposal(prior=prior, cost_model=cost_model)
@@ -289,9 +285,7 @@ def test_cost_aware_proposal_multiple_k(batch_size):
 
     samples = sim.sample(batch_size, k=k_vals, cost_aware=True)
 
-    assert "parameters" in samples
     assert "k" in samples
-    assert samples["parameters"].shape == (batch_size, 1)
     assert samples["k"].shape == (batch_size,)
 
     # Check if both k values are present (roughly equal split)

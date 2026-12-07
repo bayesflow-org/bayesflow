@@ -30,9 +30,9 @@ class CostAwareProposal(Simulator):
         prior : Callable[[], np.ndarray]
             A function that returns a single draw from the parameter prior.
         cost_model : Model
-            A fitted cost interpolation model used to predict the cost of a parameter
-            value. It is used to evaluate the acceptance
-            probability.
+            A fitted cost interpolation model used to predict the cost of a batch
+            of samples. It receives the whole samples dict or array unchanged,
+            and is used to evaluate the acceptance probability.
         gmin : float, optional
             Minimum value for the regularized cost used in the acceptance probability
             calculation. Default is 0.2.
@@ -45,8 +45,8 @@ class CostAwareProposal(Simulator):
         self.gmin = gmin  # cost offset
         self.max_attempts = max_attempts
 
-    def _extract_samples(self, samples: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-        """Extract theta and k values from the samples dictionary.
+    def _extract_k(self, samples: dict[str, np.ndarray]) -> np.ndarray:
+        """Extract the k values from the samples dictionary.
 
         Parameters
         ----------
@@ -55,22 +55,22 @@ class CostAwareProposal(Simulator):
 
         Returns
         -------
-        parameters : np.ndarray
-            The parameter values.
         k_vals : np.ndarray
             The k values.
         """
-        try:
-            theta = samples["parameters"]
-        except KeyError:
-            raise KeyError("Samples dictionary must contain 'parameters'.")
-
         try:
             k_vals = samples["k"]
         except KeyError:
             raise KeyError("Samples dictionary must contain 'k'.")
 
-        return np.asarray(theta), np.asarray(k_vals)
+        return np.asarray(k_vals)
+
+    @staticmethod
+    def _subset(samples: dict[str, np.ndarray] | np.ndarray, mask: np.ndarray) -> dict[str, np.ndarray] | np.ndarray:
+        """Subset a batch of samples by a boolean mask."""
+        if isinstance(samples, dict):
+            return {key: val[mask] for key, val in samples.items()}
+        return samples[mask]
 
     @allow_batch_size
     def sample(
@@ -113,7 +113,7 @@ class CostAwareProposal(Simulator):
             total_samples = np.prod(batch_shape) if not isinstance(batch_shape, int) else batch_shape
             theta_samples = np.stack([self.prior() for _ in range(total_samples)])
 
-            # Ensure k is provided in the output for consistency with _extract_samples
+            # Ensure k is provided in the output for consistency with _extract_k
             # Use k=0.0 to indicate unchanged prior, all samples will be accepted
             k_val = 0.0
             return {"parameters": theta_samples, "k": np.full(total_samples, k_val)}
@@ -213,13 +213,16 @@ class CostAwareProposal(Simulator):
         """
         return np.maximum(self.gmin, (cost + self.gmin) ** k)
 
-    def compute_weights_per_k(self, theta: np.ndarray, k: float) -> np.ndarray:
+    def compute_weights_per_k(
+        self, samples: dict[str, np.ndarray] | np.ndarray, k: float
+    ) -> np.ndarray:
         """Compute importance weights for samples using a scalar k.
 
         Parameters
         ----------
-        theta : np.ndarray
-            The parameter values sampled, with shape ``(batch_size, *prior_shape)``.
+        samples : dict of str to np.ndarray or np.ndarray
+            The samples to compute the weights for. The whole batch is passed to
+            the ``cost_model`` unchanged.
         k : float
             Power factor for cost regularization.
 
@@ -228,7 +231,7 @@ class CostAwareProposal(Simulator):
         weights : np.ndarray
             Importance weights for the samples, with shape ``(batch_size,)``.
         """
-        costs = self.cost_model(theta)
+        costs = self.cost_model(samples)
 
         g_accepted = self.regularize_cost(costs, k=k)
 
@@ -240,22 +243,22 @@ class CostAwareProposal(Simulator):
         Parameters
         ----------
         accepted_samples : dict of str to np.ndarray
-            A dictionary containing 'theta' (or 'parameters') and 'k' arrays.
+            A dictionary containing a 'k' array, with all other entries passed
+            to the ``cost_model`` unchanged.
 
         Returns
         -------
         weights : np.ndarray
             Importance weights for the accepted samples.
         """
-        theta, k_vals = self._extract_samples(accepted_samples)
+        k_vals = self._extract_k(accepted_samples)
 
         distinct_ks = np.unique(k_vals)
         weights = np.zeros_like(k_vals, dtype=float)
 
         for k in distinct_ks:
             mask = k_vals == k
-            theta_k = theta[mask]
-            weights[mask] = self.compute_weights_per_k(theta_k, k)
+            weights[mask] = self.compute_weights_per_k(self._subset(accepted_samples, mask), k)
 
         return weights / len(distinct_ks)
 
@@ -265,17 +268,18 @@ class CostAwareProposal(Simulator):
         Parameters
         ----------
         accepted_samples : dict of str to np.ndarray
-            A dictionary containing 'theta' (or 'parameters') and 'k' arrays.
+            A dictionary containing a 'k' array, with all other entries passed
+            to the ``cost_model`` unchanged.
 
         Returns
         -------
         ess : float
             The Effective Sample Size.
         """
-        theta, k_vals = self._extract_samples(accepted_samples)
+        k_vals = self._extract_k(accepted_samples)
 
-        n = len(theta)
-        predicted_cost = self.cost_model(theta)
+        n = len(k_vals)
+        predicted_cost = self.cost_model(accepted_samples)
         g_val = np.empty(n, dtype=float)
 
         for k in np.unique(k_vals):
@@ -290,20 +294,20 @@ class CostAwareProposal(Simulator):
         Parameters
         ----------
         accepted_samples : dict of str to np.ndarray
-            A dictionary containing 'parameters' and 'k' arrays.
+            A dictionary containing a 'k' array, with all other entries passed
+            to the ``cost_model`` unchanged.
 
         Returns
         -------
         cg : float
             The Computational Gain.
         """
-        theta, _ = self._extract_samples(accepted_samples)
-        predicted_cost = self.cost_model(theta)
+        predicted_cost = self.cost_model(accepted_samples)
         n = len(predicted_cost)
 
-        # sample new thetas from the original prior
-        theta_new = self.sample(batch_shape=(n,), cost_aware=False)
-        prior_cost = self.cost_model(theta_new.get("parameters"))
+        # sample new samples from the original prior
+        samples_new = self.sample(batch_shape=(n,), cost_aware=False)
+        prior_cost = self.cost_model(samples_new)
 
         avg_cost_prior = np.mean(prior_cost)
         avg_cost_accepted = np.mean(predicted_cost)
@@ -316,8 +320,8 @@ class CostAwareProposal(Simulator):
         Parameters
         ----------
         accepted_samples : dict of str to np.ndarray
-            The dict returned by :py:meth:`sample`, containing 'parameters'
-            and 'k' -- the k value each sample was accepted for.
+            The dict returned by :py:meth:`sample`, containing 'k' -- the k
+            value each sample was accepted for.
 
         Returns
         -------
@@ -343,6 +347,7 @@ class CostAwareProposal(Simulator):
         ----------
         samples : dict of str to np.ndarray or np.ndarray
             A batch of samples, as returned by :py:meth:`sample` or just the parameters.
+            The whole batch is passed to the ``cost_model`` unchanged.
         k : float, optional
             Power factor for cost regularization. Default is 1.0.
 
@@ -351,14 +356,7 @@ class CostAwareProposal(Simulator):
         accept : np.ndarray
             A boolean array of shape ``(batch_size,)``.
         """
-        if isinstance(samples, dict):
-            theta = samples.get("parameters")
-            if theta is None:
-                raise KeyError("Samples dictionary must contain 'parameters'.")
-        else:
-            theta = samples
-
-        predicted_cost = self.cost_model(theta)
+        predicted_cost = self.cost_model(samples)
 
         g_val = self.regularize_cost(predicted_cost, k=k)
 

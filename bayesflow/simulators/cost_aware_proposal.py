@@ -3,6 +3,7 @@ from collections.abc import Callable
 import numpy as np
 
 from bayesflow.types import Shape
+from bayesflow.utils import logging
 from bayesflow.utils.decorators import allow_batch_size
 
 from .simulator import Simulator
@@ -132,7 +133,7 @@ class CostAwareProposal(Simulator):
         all_outputs = {}
         all_ks = []
 
-        print(f"Cost Aware simulator does rejection sampling of the prior for {n_k} different k values")
+        logging.info(f"Cost Aware simulator does rejection sampling of the prior for {n_k} different k values")
 
         for i, k_val in enumerate(k_vals):
             # Distribute remainder to the first few k values
@@ -161,8 +162,8 @@ class CostAwareProposal(Simulator):
                     current_count += len(accepted_batch)
 
             if current_count < current_batch_size:
-                print(
-                    f"Warning: Rejection sampling for k={k_val} reached max_attempts ({self.max_attempts}) "
+                logging.warning(
+                    f"Rejection sampling for k={k_val} reached max_attempts ({self.max_attempts}) "
                     f"without filling the batch. Collected {current_count} "
                     f"out of {current_batch_size} samples."
                 )
@@ -176,7 +177,7 @@ class CostAwareProposal(Simulator):
             if accepted_theta:
                 theta_accepted = np.concatenate(accepted_theta)[:current_batch_size]
             else:
-                print("Warning: No samples were accepted. Try adjusting gmin or k.")
+                logging.warning("No samples were accepted. Try adjusting gmin or k.")
                 theta_accepted = np.array([]).reshape(0, *self.prior().shape)
 
             res = {"parameters": theta_accepted}

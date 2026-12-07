@@ -1,0 +1,26 @@
+{
+  "context": { "fileName": ["AGENTS.md", "GEMINI.md"] },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          { "name": "git-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/git-guard.sh gemini", "timeout": 10000 },
+          { "name": "destructive-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/destructive-guard.sh gemini", "timeout": 10000 }
+        ]
+      },
+      {
+        "matcher": "run_shell_command|read_file|read_many_files|search_file_content",
+        "hooks": [
+          { "name": "secret-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/secret-guard.sh gemini", "timeout": 20000 }
+        ]
+      },
+      {
+        "matcher": "write_file|replace",
+        "hooks": [
+          { "name": "dep-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/dep-guard.sh gemini", "timeout": 10000 }
+        ]
+      }
+    ]
+  }
+}

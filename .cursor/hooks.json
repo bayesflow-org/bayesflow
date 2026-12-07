@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": ".agents/hooks/git-guard.sh cursor" },
+      { "command": ".agents/hooks/destructive-guard.sh cursor" },
+      { "command": ".agents/hooks/secret-guard.sh cursor" }
+    ],
+    "beforeReadFile": [
+      { "command": ".agents/hooks/secret-guard.sh cursor" }
+    ],
+    "preToolUse": [
+      { "command": ".agents/hooks/dep-guard.sh cursor", "matcher": "Write" }
+    ]
+  }
+}

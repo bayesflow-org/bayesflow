@@ -180,6 +180,17 @@ Note that undocumented changes will likely be rejected.
 Once your changes are ready, create a pull request to the `dev` branch using the GitHub interface.
 Reference the related issue when one exists. For a small change submitted without an issue, include the same motivation and context in the pull request description. Summarize the implementation and list the tests and documentation you added or updated.
 
+## AI-assisted contributions
+
+We often receive contributions written partly or fully by agentic AI. We want them to be transparent and of the same quality as any other contribution (see [#791](https://github.com/bayesflow-org/bayesflow/issues/791)):
+
+1. Disclose every use of AI tools in the AI assistance section of the pull request template.
+2. You are responsible for every line you submit. Review all AI-generated code, text and claims yourself before you open a pull request.
+3. Write issues, pull request descriptions and review replies yourself, or check them carefully. Keep them short and specific.
+4. Raise every new or changed dependency in the issue or pull request.
+
+If you use an AI coding agent, point it at [`AGENTS.md`](https://github.com/bayesflow-org/bayesflow/blob/dev/AGENTS.md). Most agents read it automatically. The repository also ships a code style skill in `.agents/skills/` and guard hooks in `.agents/hooks/` for Claude Code, Codex, Cursor and Gemini CLI.
+
 ## Tutorial Notebooks
 
 New public tutorial notebooks are always welcome! Add the notebook directly under `examples/`, update the tutorial lists in [`README.md`](https://github.com/bayesflow-org/bayesflow/blob/dev/README.md) and [`docsrc/source/index.md`](https://github.com/bayesflow-org/bayesflow/blob/dev/docsrc/source/index.md), and add its toctree entry to [`docsrc/source/examples.rst`](https://github.com/bayesflow-org/bayesflow/blob/dev/docsrc/source/examples.rst). Add an execution test under `tests/test_examples/` when practical, then rebuild the documentation as described above.

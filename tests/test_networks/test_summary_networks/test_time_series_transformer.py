@@ -199,6 +199,29 @@ def _padding_mask(real_len, pad_len):
     return keras.ops.concatenate([keras.ops.ones((BATCH, real_len)), keras.ops.zeros((BATCH, pad_len))], axis=1)
 
 
+@pytest.mark.parametrize(("downsample", "num_valid_outputs"), [(None, 6), (3, 2)])
+def test_padding_mask_zeros_masked_sequence_outputs(downsample, num_valid_outputs):
+    net = _make(return_sequences=True, downsample=downsample)
+    x = make_3d_input(set_size=12)
+    mask = _padding_mask(real_len=6, pad_len=6)
+
+    outputs = keras.ops.convert_to_numpy(net(x, training=False, mask=mask))
+
+    assert np.any(outputs[:, :num_valid_outputs] != 0.0)
+    np.testing.assert_array_equal(outputs[:, num_valid_outputs:], 0.0)
+
+
+@pytest.mark.parametrize(("downsample", "num_valid_outputs"), [(None, 6), (3, 2)])
+def test_attention_mask_does_not_zero_masked_sequence_outputs(downsample, num_valid_outputs):
+    net = _make(return_sequences=True, downsample=downsample)
+    x = make_3d_input(set_size=12)
+    attention_mask = _padding_mask(real_len=6, pad_len=6)
+
+    outputs = keras.ops.convert_to_numpy(net(x, training=False, attention_mask=attention_mask))
+
+    assert not np.allclose(outputs[:, num_valid_outputs:], 0.0)
+
+
 def test_padding_mask_invariance():
     """Right-padding with a matching mask leaves the summary unchanged."""
     real_len, pad_len = 5, 4

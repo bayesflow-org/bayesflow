@@ -290,6 +290,10 @@ class AutoregressiveConditionBuilder(ConditionBuilder):
         time_axis = getattr(encoder_network, "time_axis", None)
         if time_axis is None:
             return None
+        # Some encoders pack each timestamp into a spatially broadcast channel.
+        extract_time = getattr(encoder_network, "_extract_time", None)
+        if extract_time is not None:
+            return extract_time(encoder_inputs)
         return encoder_inputs[..., time_axis]
 
     def resolve_encoder(

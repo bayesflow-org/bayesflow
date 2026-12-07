@@ -54,7 +54,8 @@ class SpaceTimeTransformer(Transformer):
         is one pixel wider than the stride, and images are padded as needed.
     return_sequences : bool, optional
         If True, apply the learned readout independently to the patches of each
-        frame. By default, apply it once to the patches of all valid frames.
+        frame and zero outputs excluded by a padding mask. By default, apply the
+        readout once to the patches of all valid frames.
     flash_attention : bool or None, optional
         FlashAttention policy passed to :class:`MultiHeadAttention`.
     attention_dtype : {"float16", "bfloat16"} or None, optional
@@ -192,18 +193,25 @@ class SpaceTimeTransformer(Transformer):
             Passed to dropout and normalization layers, by default False.
         attention_mask : Tensor, optional
             Boolean mask of shape ``(batch_size, time_steps)``. ``True`` marks
-            a valid frame. Takes precedence over ``mask``.
+            a frame that can be attended to. Takes precedence over ``mask`` for
+            attention, but does not zero the corresponding outputs when
+            ``return_sequences=True``.
         mask : Tensor, optional
-            Frame mask used when ``attention_mask`` is None. Has the same shape
-            and meaning as ``attention_mask``.
+            Boolean padding mask of shape ``(batch_size, time_steps)``. ``True``
+            marks a valid frame. Used for attention when ``attention_mask`` is
+            None and to zero padded outputs when ``return_sequences=True``.
 
         Returns
         -------
         Tensor
             A summary of shape ``(batch_size, summary_dim)`` when
             ``return_sequences=False``. With ``return_sequences=True``, returns
-            ``(batch_size, time_steps, summary_dim)`` with zeros at masked steps.
+            ``(batch_size, time_steps, summary_dim)`` with zeros only at steps
+            excluded by ``mask``, not by ``attention_mask``.
         """
+        padding_mask = None
+        if self.return_sequences and mask is not None:
+            padding_mask = keras.ops.cast(mask, "bool")
         frame_mask = mask if attention_mask is None else attention_mask
         if frame_mask is not None:
             frame_mask = keras.ops.cast(frame_mask, "bool")
@@ -231,10 +239,10 @@ class SpaceTimeTransformer(Transformer):
 
         if self.output_norm is not None:
             summary = self.output_norm(summary, training=training)
-
         outputs = self.output_projector(summary)
-        if self.return_sequences and frame_mask is not None:
-            outputs = keras.ops.where(frame_mask[..., None], outputs, 0)
+
+        if self.return_sequences and padding_mask is not None:
+            outputs = keras.ops.where(padding_mask[..., None], outputs, 0)
 
         return outputs
 

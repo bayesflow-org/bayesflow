@@ -181,7 +181,18 @@ def test_masked_nan_timestamps_do_not_change_recurrent_time_embedding():
     np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
 
-def test_attention_mask_takes_precedence_and_zeros_masked_sequence_outputs():
+def test_padding_mask_zeros_masked_sequence_outputs():
+    net = _make(return_sequences=True, embed_dims=(4,), num_heads=(1,), time_embedding=None)
+    mask = _frame_mask()
+
+    outputs = keras.ops.convert_to_numpy(net(_masking_input(), training=False, mask=mask))
+    valid = keras.ops.convert_to_numpy(mask)
+
+    assert np.any(outputs[valid] != 0.0)
+    np.testing.assert_array_equal(outputs[~valid], 0.0)
+
+
+def test_attention_mask_takes_precedence_without_zeroing_masked_sequence_outputs():
     net = _make(return_sequences=True, embed_dims=(4,), num_heads=(1,), time_embedding=None)
     x = _masking_input()
     attention_mask = _frame_mask()
@@ -199,8 +210,8 @@ def test_attention_mask_takes_precedence_and_zeros_masked_sequence_outputs():
     valid = keras.ops.convert_to_numpy(attention_mask)
 
     assert np.isfinite(actual).all()
-    np.testing.assert_allclose(actual[valid], expected[valid], rtol=1e-6, atol=1e-6)
-    np.testing.assert_array_equal(actual[~valid], 0.0)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+    assert not np.allclose(actual[~valid], 0.0)
 
 
 @pytest.mark.parametrize("return_sequences", [False, True])

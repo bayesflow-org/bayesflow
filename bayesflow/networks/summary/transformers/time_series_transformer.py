@@ -59,6 +59,7 @@ class TimeSeriesTransformer(Transformer):
     return_sequences : bool, optional
         Whether to return one summary per time step. If False, returns a single
         summary vector from a learned summary token appended to the sequence.
+        Padding-masked sequence outputs are zeroed.
     flash_attention : bool or None, optional
         FlashAttention policy forwarded to the underlying Keras attention layers. See
         :class:`MultiHeadAttention`.
@@ -195,21 +196,25 @@ class TimeSeriesTransformer(Transformer):
             Passed to dropout and norm layers, by default False.
         attention_mask : Tensor, optional
             Boolean sequence mask of shape ``(B, T)`` where 1 = observed feature
-            token and 0 = padded or missing feature token. Takes precedence over
-            any mask derived from ``mask``.
+            token and 0 = masked feature token. Takes precedence over ``mask``
+            for attention, but does not zero the corresponding outputs when
+            ``return_sequences=True``.
         mask : Tensor, optional
-            Boolean sequence mask of shape ``(B, T)`` where 1 = observed feature
-            token and 0 = padded or missing feature token. If ``attention_mask`` is
-            not provided, this is converted to a key-padding attention mask before
-            downsampling. Explicit time values are downsampled separately and are
-            not masked by this feature-token mask.
+            Boolean padding mask of shape ``(B, T)`` where 1 = observed feature
+            token and 0 = padding. If ``attention_mask`` is not provided, this is
+            converted to a key-padding attention mask before downsampling. With
+            ``return_sequences=True``, padded outputs are zeroed. Explicit time
+            values are downsampled separately and are not masked by this
+            feature-token mask.
 
         Returns
         -------
         Tensor
             Shape ``(batch_size, summary_dim)`` if ``return_sequences=False``, otherwise
             ``(batch_size, sequence_length, summary_dim)`` or the corresponding
-            downsampled sequence length when ``downsample`` is set.
+            downsampled sequence length when ``downsample`` is set. Sequence outputs
+            are zeroed only at positions excluded by ``mask``, not by
+            ``attention_mask``.
         """
 
         if self.time_axis is not None:
@@ -221,10 +226,15 @@ class TimeSeriesTransformer(Transformer):
             time_vec = self.make_default_time(x)
             inp = x
 
+        padding_mask = None
+        if self.return_sequences and mask is not None:
+            padding_mask = self.make_attention_mask(mask=mask)
+
         attention_mask = self.make_attention_mask(attention_mask=attention_mask, mask=mask)
 
         inp = self.downsampler(inp)
         attention_mask = self.downsampler.downsample_mask(attention_mask)
+        padding_mask = self.downsampler.downsample_mask(padding_mask)
         time_vec = self.downsampler.downsample_time(time_vec)
 
         if self.time_embedding is not None:
@@ -240,11 +250,15 @@ class TimeSeriesTransformer(Transformer):
             inp = layer(inp, inp, training=training, attention_mask=attention_mask)
 
         if self.return_sequences:
-            # sequence returned unreduced so caller needs to mask the padded steps
             summary = inp
         else:
             summary = self.summary_token.take(inp)
         summary = self.output_projector(summary)
+
+        if self.return_sequences and padding_mask is not None:
+            padding_mask = keras.ops.squeeze(padding_mask, axis=1)
+            summary = keras.ops.where(padding_mask[..., None], summary, 0)
+
         return summary
 
     def compute_mask(self, inputs, mask=None):

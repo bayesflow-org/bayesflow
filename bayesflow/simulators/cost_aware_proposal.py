@@ -21,7 +21,15 @@ class CostAwareProposal(Simulator):
     ``c(theta)`` is predicted by a cost interpolation model.
     """
 
-    def __init__(self, prior: Callable[[], np.ndarray], cost_model, *, gmin: float = 0.2, max_attempts: int = 1000):
+    def __init__(
+        self,
+        prior: Callable[[], np.ndarray],
+        cost_model,
+        k: float | np.ndarray | list = 1.0,
+        *,
+        gmin: float = 0.2,
+        max_attempts: int = 1000,
+    ):
         """
         Initialize a cost-aware simulator that samples from a proxy prior that favours lower cost parameters.
 
@@ -33,6 +41,9 @@ class CostAwareProposal(Simulator):
             A fitted cost interpolation model used to predict the cost of a batch
             of samples. It receives the whole samples dict or array unchanged,
             and is used to evaluate the acceptance probability.
+        k : float, np.ndarray, list, optional
+            Power factor for cost regularization. If a vector is provided, the total
+            batch is split equally among the provided k values. Default is 1.0.
         gmin : float, optional
             Minimum value for the regularized cost used in the acceptance probability
             calculation. Default is 0.2.
@@ -42,6 +53,11 @@ class CostAwareProposal(Simulator):
         """
         self.prior = prior
         self.cost_model = cost_model
+        self.k = np.atleast_1d(np.asarray(k, dtype=float))
+        if self.k.size == 0:
+            raise ValueError("The 'k' argument cannot be an empty list or array.")
+        if self.k.ndim != 1:
+            raise ValueError(f"The 'k' argument must be a scalar or 1-d array, got shape {self.k.shape}.")
         self.gmin = gmin  # cost offset
         self.max_attempts = max_attempts
 
@@ -72,13 +88,30 @@ class CostAwareProposal(Simulator):
             return {key: val[mask] for key, val in samples.items()}
         return samples[mask]
 
+    def sample_prior(self, batch_shape: Shape) -> dict[str, np.ndarray]:
+        """Sample from the prior without any cost-aware rejection.
+
+        Parameters
+        ----------
+        batch_shape : Shape
+            The shape of the batch to sample. Typically, a tuple indicating the number
+            of samples, but an int can also be passed.
+
+        Returns
+        -------
+        data : dict of str to np.ndarray
+            A dictionary with only a 'parameters' key, of shape
+            ``(total_samples, *prior_shape)``.
+        """
+        total_samples = np.prod(batch_shape) if not isinstance(batch_shape, int) else batch_shape
+        theta_samples = np.stack([self.prior() for _ in range(total_samples)])
+        return {"parameters": theta_samples}
+
     @allow_batch_size
     def sample(
         self,
         batch_shape: Shape,
-        k: float | np.ndarray | list = 1.0,
         cost_aware: bool = True,
-        **kwargs,
     ) -> dict[str, np.ndarray]:
         """Sample the prior
 
@@ -87,13 +120,8 @@ class CostAwareProposal(Simulator):
         batch_shape : Shape
             The shape of the batch to sample. Typically, a tuple indicating the number
             of samples, but an int can also be passed.
-        k : float, np.ndarray, list, optional
-            Power factor for cost regularization. If a vector is provided, the total
-            batch is split equally among the provided k values. Default is 1.0.
         cost_aware : bool, optional
             Whether to use rejection sampling based on cost. Default is True.
-        **kwargs
-            Additional keyword arguments passed to the base simulator.
 
         Returns
         -------
@@ -102,30 +130,24 @@ class CostAwareProposal(Simulator):
             - 'parameters': An array of shape ``(total_samples, *prior_shape)``.
             - 'k': An array of shape ``(total_samples,)`` indicating which
               k value was used for each sample.
+            - 'weights': An array of shape ``(total_samples,)`` of importance
+              weights computed by :py:meth:`compute_weights`.
+
+            If ``cost_aware`` is False, only 'parameters' is returned
+            (see :py:meth:`sample_prior`).
         """
-
-        # check incase user passes k=[]
-        if isinstance(k, (list, np.ndarray)) and len(k) == 0:
-            raise ValueError("The 'k' argument cannot be an empty list or array.")
-
-        if not cost_aware:
-            # Return samples from the prior directly
-            total_samples = np.prod(batch_shape) if not isinstance(batch_shape, int) else batch_shape
-            theta_samples = np.stack([self.prior() for _ in range(total_samples)])
-
-            # Ensure k is provided in the output for consistency with _extract_k
-            # Use k=0.0 to indicate unchanged prior, all samples will be accepted
-            k_val = 0.0
-            return {"parameters": theta_samples, "k": np.full(total_samples, k_val)}
-
-        k_vals = np.atleast_1d(k)
-        n_k = len(k_vals)
 
         # Resolve total batch size
         if isinstance(batch_shape, int):
             total_samples = batch_shape
         else:
             total_samples = np.prod(batch_shape)
+
+        if not cost_aware:
+            return self.sample_prior(batch_shape)
+
+        k_vals = self.k
+        n_k = len(k_vals)
 
         samples_per_k = total_samples // n_k
         remainder = total_samples % n_k
@@ -154,7 +176,7 @@ class CostAwareProposal(Simulator):
                 theta_batch = np.stack([self.prior() for _ in range(sample_size)])
 
                 # Evaluate predicate
-                mask = self.predicate({"parameters": theta_batch}, k=k_val)
+                mask = self._predicate({"parameters": theta_batch}, k=k_val)
                 accepted_batch = theta_batch[mask]
 
                 if len(accepted_batch) > 0:
@@ -193,18 +215,19 @@ class CostAwareProposal(Simulator):
         # Reconstruct results dictionary
         final_results = {key: np.concatenate(vals) for key, vals in all_outputs.items()}
         final_results["k"] = np.concatenate(all_ks)
+        final_results["weights"] = self.compute_weights(final_results)
 
         return final_results
 
-    def regularize_cost(self, cost: np.ndarray, k: float = 1.0) -> np.ndarray:
+    def _regularize_cost(self, cost: np.ndarray, k: float) -> np.ndarray:
         """Regularize the predicted cost to get the acceptance probability.
 
         Parameters
         ----------
         cost : np.ndarray
             Predicted cost for each parameter value, with shape ``(batch_size,)``.
-        k : float, optional
-            Power factor for cost regularization. Default is 1.0.
+        k : float
+            Power factor for cost regularization.
 
         Returns
         -------
@@ -233,7 +256,7 @@ class CostAwareProposal(Simulator):
         """
         costs = self.cost_model(samples)
 
-        g_accepted = self.regularize_cost(costs, k=k)
+        g_accepted = self._regularize_cost(costs, k=k)
 
         return g_accepted / np.sum(g_accepted) if len(g_accepted) > 0 else np.array([])
 
@@ -284,7 +307,7 @@ class CostAwareProposal(Simulator):
 
         for k in np.unique(k_vals):
             mask = k_vals == k
-            g_val[mask] = self.regularize_cost(predicted_cost[mask], k=k)
+            g_val[mask] = self._regularize_cost(predicted_cost[mask], k=k)
 
         return np.sum(g_val) ** 2 / (n * np.sum(g_val**2)) if n > 0 else 0.0
 
@@ -337,7 +360,7 @@ class CostAwareProposal(Simulator):
 
         return {"ess": ess, "cg": cg}
 
-    def predicate(self, samples: dict[str, np.ndarray] | np.ndarray, k: float = 1.0) -> np.ndarray:
+    def _predicate(self, samples: dict[str, np.ndarray] | np.ndarray, k: float) -> np.ndarray:
         """The cost-aware acceptance predicate.
 
         Given a batch of samples, this returns a boolean array indicating which
@@ -348,8 +371,8 @@ class CostAwareProposal(Simulator):
         samples : dict of str to np.ndarray or np.ndarray
             A batch of samples, as returned by :py:meth:`sample` or just the parameters.
             The whole batch is passed to the ``cost_model`` unchanged.
-        k : float, optional
-            Power factor for cost regularization. Default is 1.0.
+        k : float
+            Power factor for cost regularization.
 
         Returns
         -------
@@ -358,7 +381,7 @@ class CostAwareProposal(Simulator):
         """
         predicted_cost = self.cost_model(samples)
 
-        g_val = self.regularize_cost(predicted_cost, k=k)
+        g_val = self._regularize_cost(predicted_cost, k=k)
 
         # Acceptance probability = gmin / g(cost(theta))
         prob_accept = self.gmin / g_val

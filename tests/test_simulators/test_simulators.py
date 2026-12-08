@@ -253,10 +253,10 @@ def test_cost_aware_proposal_sample(batch_size):
         theta = samples["parameters"] if isinstance(samples, dict) else samples
         return theta.flatten()
 
-    sim = CostAwareProposal(prior=prior, cost_model=cost_model, gmin=0.1)
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=1.0, gmin=0.1)
 
     # Test cost_aware=True: should return samples and k
-    samples_cost = sim.sample(batch_size, k=1.0, cost_aware=True)
+    samples_cost = sim.sample(batch_size, cost_aware=True)
     assert "k" in samples_cost
     assert samples_cost["k"].shape == (batch_size,)
     np.testing.assert_array_equal(samples_cost["k"], np.ones(batch_size))
@@ -280,10 +280,10 @@ def test_cost_aware_proposal_multiple_k(batch_size):
         theta = samples["parameters"] if isinstance(samples, dict) else samples
         return theta.flatten()
 
-    sim = CostAwareProposal(prior=prior, cost_model=cost_model)
     k_vals = [0.5, 1.5]
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=k_vals)
 
-    samples = sim.sample(batch_size, k=k_vals, cost_aware=True)
+    samples = sim.sample(batch_size, cost_aware=True)
 
     assert "k" in samples
     assert samples["k"].shape == (batch_size,)

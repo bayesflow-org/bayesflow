@@ -4,20 +4,20 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/git-guard.sh claude", "timeout": 10 },
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/destructive-guard.sh claude", "timeout": 10 }
+          { "type": "command", "command": "uv", "args": ["run", "--no-project", "python", "${CLAUDE_PROJECT_DIR}/.agents/hooks/guard.py", "git", "claude"], "timeout": 10 },
+          { "type": "command", "command": "uv", "args": ["run", "--no-project", "python", "${CLAUDE_PROJECT_DIR}/.agents/hooks/guard.py", "destructive", "claude"], "timeout": 10 }
         ]
       },
       {
         "matcher": "Read|Grep|Bash",
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/secret-guard.sh claude", "timeout": 20 }
+          { "type": "command", "command": "uv", "args": ["run", "--no-project", "python", "${CLAUDE_PROJECT_DIR}/.agents/hooks/guard.py", "secret", "claude"], "timeout": 20 }
         ]
       },
       {
         "matcher": "Edit|Write",
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/dep-guard.sh claude", "timeout": 10 }
+          { "type": "command", "command": "uv", "args": ["run", "--no-project", "python", "${CLAUDE_PROJECT_DIR}/.agents/hooks/guard.py", "dep", "claude"], "timeout": 10 }
         ]
       }
     ]

@@ -5,20 +5,20 @@
       {
         "matcher": "run_shell_command",
         "hooks": [
-          { "name": "git-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/git-guard.sh gemini", "timeout": 10000 },
-          { "name": "destructive-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/destructive-guard.sh gemini", "timeout": 10000 }
+          { "name": "git-guard", "type": "command", "command": "uv run --no-project python \"$GEMINI_PROJECT_DIR/.agents/hooks/guard.py\" git gemini", "timeout": 10000 },
+          { "name": "destructive-guard", "type": "command", "command": "uv run --no-project python \"$GEMINI_PROJECT_DIR/.agents/hooks/guard.py\" destructive gemini", "timeout": 10000 }
         ]
       },
       {
         "matcher": "run_shell_command|read_file|read_many_files|search_file_content",
         "hooks": [
-          { "name": "secret-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/secret-guard.sh gemini", "timeout": 20000 }
+          { "name": "secret-guard", "type": "command", "command": "uv run --no-project python \"$GEMINI_PROJECT_DIR/.agents/hooks/guard.py\" secret gemini", "timeout": 20000 }
         ]
       },
       {
         "matcher": "write_file|replace",
         "hooks": [
-          { "name": "dep-guard", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/dep-guard.sh gemini", "timeout": 10000 }
+          { "name": "dep-guard", "type": "command", "command": "uv run --no-project python \"$GEMINI_PROJECT_DIR/.agents/hooks/guard.py\" dep gemini", "timeout": 10000 }
         ]
       }
     ]

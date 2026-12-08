@@ -2,15 +2,15 @@
   "version": 1,
   "hooks": {
     "beforeShellExecution": [
-      { "command": ".agents/hooks/git-guard.sh cursor" },
-      { "command": ".agents/hooks/destructive-guard.sh cursor" },
-      { "command": ".agents/hooks/secret-guard.sh cursor" }
+      { "command": "uv run --no-project python .agents/hooks/guard.py git cursor" },
+      { "command": "uv run --no-project python .agents/hooks/guard.py destructive cursor" },
+      { "command": "uv run --no-project python .agents/hooks/guard.py secret cursor" }
     ],
     "beforeReadFile": [
-      { "command": ".agents/hooks/secret-guard.sh cursor" }
+      { "command": "uv run --no-project python .agents/hooks/guard.py secret cursor" }
     ],
     "preToolUse": [
-      { "command": ".agents/hooks/dep-guard.sh cursor", "matcher": "Write" }
+      { "command": "uv run --no-project python .agents/hooks/guard.py dep cursor", "matcher": "Write" }
     ]
   }
 }

@@ -4,15 +4,15 @@
       {
         "matcher": "^Bash$",
         "hooks": [
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/.agents/hooks/git-guard.sh codex", "timeout": 10 },
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/.agents/hooks/destructive-guard.sh codex", "timeout": 10 },
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/.agents/hooks/secret-guard.sh codex", "timeout": 20 }
+          { "type": "command", "command": "uv run --no-project python \"$(git rev-parse --show-toplevel)/.agents/hooks/guard.py\" git codex", "commandWindows": "uv run --no-project python .agents/hooks/guard.py git codex", "timeout": 10 },
+          { "type": "command", "command": "uv run --no-project python \"$(git rev-parse --show-toplevel)/.agents/hooks/guard.py\" destructive codex", "commandWindows": "uv run --no-project python .agents/hooks/guard.py destructive codex", "timeout": 10 },
+          { "type": "command", "command": "uv run --no-project python \"$(git rev-parse --show-toplevel)/.agents/hooks/guard.py\" secret codex", "commandWindows": "uv run --no-project python .agents/hooks/guard.py secret codex", "timeout": 20 }
         ]
       },
       {
         "matcher": "^apply_patch$",
         "hooks": [
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/.agents/hooks/dep-guard.sh codex", "timeout": 10 }
+          { "type": "command", "command": "uv run --no-project python \"$(git rev-parse --show-toplevel)/.agents/hooks/guard.py\" dep codex", "commandWindows": "uv run --no-project python .agents/hooks/guard.py dep codex", "timeout": 10 }
         ]
       }
     ]

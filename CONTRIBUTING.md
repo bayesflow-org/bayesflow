@@ -179,6 +179,7 @@ Note that undocumented changes will likely be rejected.
 
 Once your changes are ready, create a pull request to the `dev` branch using the GitHub interface.
 Reference the related issue when one exists. For a small change submitted without an issue, include the same motivation and context in the pull request description. Summarize the implementation and list the tests and documentation you added or updated.
+List every new or changed dependency, including optional and dev groups, in the issue or pull request. No dependency is added without explicit discussion.
 
 ## AI-assisted contributions
 
@@ -187,9 +188,8 @@ We often receive contributions written partly or fully by agentic AI. We want th
 1. Disclose every use of AI tools in the AI assistance section of the pull request template.
 2. You are responsible for every line you submit. Review all AI-generated code, text and claims yourself before you open a pull request.
 3. Write issues, pull request descriptions and review replies yourself, or check them carefully. Keep them short and specific.
-4. Raise every new or changed dependency in the issue or pull request.
 
-If you use an AI coding agent, point it at [`AGENTS.md`](https://github.com/bayesflow-org/bayesflow/blob/dev/AGENTS.md). Most agents read it automatically. The repository also ships a code style skill in `.agents/skills/` and guard hooks in `.agents/hooks/` for Claude Code, Codex, Cursor and Gemini CLI.
+If you use an AI coding agent, point it at [`AGENTS.md`](https://github.com/bayesflow-org/bayesflow/blob/dev/AGENTS.md). Most agents read it automatically.
 
 ## Tutorial Notebooks
 

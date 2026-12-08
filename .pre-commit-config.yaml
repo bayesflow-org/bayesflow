@@ -27,6 +27,11 @@ repos:
 #    # Run ruff for jupyter notebooks.
 #    - id: nbqa-ruff
 #      args: [--ignore=E402]  # E402: module level import not at top of file
+- repo: https://github.com/gitleaks/gitleaks
+  rev: v8.30.1
+  hooks:
+    - id: gitleaks
+      description: Detect secrets such as API keys and tokens
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: v5.0.0
   hooks:

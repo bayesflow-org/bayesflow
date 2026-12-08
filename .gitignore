@@ -46,4 +46,6 @@ uv.lock
 .Rproj.user
 
 # Secrets
-.claude
+.claude/*
+!.claude/skills
+!.claude/settings.json

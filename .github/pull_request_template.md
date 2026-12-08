@@ -8,6 +8,8 @@ add a "## Dependencies" section that lists each one and why it is needed. -->
 
 ## Checklist
 
+<!-- Tick and strike through items that do not apply, e.g. - [x] ~~Tests pass~~ -->
+
 - [ ] Tests pass (`uv run pytest -m "not slow"`)
 - [ ] `uv run pre-commit run --all-files` passes
 - [ ] Docs build without new warnings (`uv run make local-docs` in `docsrc`), if docs or docstrings changed

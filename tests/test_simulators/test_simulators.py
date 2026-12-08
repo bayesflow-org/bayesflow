@@ -1,6 +1,7 @@
 import pytest
 import keras
 import numpy as np
+from bayesflow.simulators.cost_aware_proposal import CostAwareProposal
 
 
 def assert_unique_rows(array):
@@ -239,3 +240,59 @@ def test_model_comparison_logits_equivalent_to_p():
     from_p = ModelComparisonSimulator(_constant_simulators(2), p=p)
     from_logits = ModelComparisonSimulator(_constant_simulators(2), logits=np.log(p))
     np.testing.assert_allclose(np.asarray(from_p.logits), np.asarray(from_logits.logits))
+
+
+def test_cost_aware_proposal_sample(batch_size):
+    # Setup: simple prior and cost model
+    def prior():
+        return np.random.uniform(0, 1, size=1)
+
+    # Cost model: cost increases with theta. Lower theta = cheaper.
+    # Receives the whole samples dict or array; here only the parameters matter.
+    def cost_model(samples):
+        theta = samples["parameters"] if isinstance(samples, dict) else samples
+        return theta.flatten()
+
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=1.0, gmin=0.1)
+
+    # Test cost_aware=True: should return samples and k
+    samples_cost = sim.sample(batch_size, cost_aware=True)
+    assert "k" in samples_cost
+    assert samples_cost["k"].shape == (batch_size,)
+    np.testing.assert_array_equal(samples_cost["k"], np.ones(batch_size))
+
+    assert "sample_weight" in samples_cost
+    assert samples_cost["sample_weight"].shape == (batch_size,)
+    np.testing.assert_allclose(np.sum(samples_cost["sample_weight"]), 1.0)
+
+    metrics = sim.compute_metrics(samples_cost)
+    assert "ess" in metrics
+    assert "cg" in metrics
+    assert metrics["ess"] >= 0
+    assert metrics["cg"] >= 0
+
+    weights = sim.compute_weights(samples_cost)
+    assert weights.shape == (batch_size,)
+    np.testing.assert_allclose(np.sum(weights), 1.0)
+
+
+def test_cost_aware_proposal_multiple_k(batch_size):
+    def prior():
+        return np.random.uniform(0, 1, size=1)
+
+    def cost_model(samples):
+        theta = samples["parameters"] if isinstance(samples, dict) else samples
+        return theta.flatten()
+
+    k_vals = [0.5, 1.5]
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=k_vals)
+
+    samples = sim.sample(batch_size, cost_aware=True)
+
+    assert "k" in samples
+    assert samples["k"].shape == (batch_size,)
+
+    # Check if both k values are present (roughly equal split)
+    unique_ks, counts = np.unique(samples["k"], return_counts=True)
+    assert set(unique_ks) == set(k_vals)
+    assert np.abs(counts[0] - counts[1]) <= 1

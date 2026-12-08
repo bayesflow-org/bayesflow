@@ -261,6 +261,10 @@ def test_cost_aware_proposal_sample(batch_size):
     assert samples_cost["k"].shape == (batch_size,)
     np.testing.assert_array_equal(samples_cost["k"], np.ones(batch_size))
 
+    assert "sample_weight" in samples_cost
+    assert samples_cost["sample_weight"].shape == (batch_size,)
+    np.testing.assert_allclose(np.sum(samples_cost["sample_weight"]), 1.0)
+
     metrics = sim.compute_metrics(samples_cost)
     assert "ess" in metrics
     assert "cg" in metrics

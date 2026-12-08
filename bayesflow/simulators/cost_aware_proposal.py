@@ -130,8 +130,9 @@ class CostAwareProposal(Simulator):
             - 'parameters': An array of shape ``(total_samples, *prior_shape)``.
             - 'k': An array of shape ``(total_samples,)`` indicating which
               k value was used for each sample.
-            - 'weights': An array of shape ``(total_samples,)`` of importance
-              weights computed by :py:meth:`compute_weights`.
+            - 'sample_weight': An array of shape ``(total_samples,)`` of importance
+              weights computed by :py:meth:`compute_weights`. Named to match the
+              ``sample_weight`` key consumed by the estimator loss functions.
 
             If ``cost_aware`` is False, only 'parameters' is returned
             (see :py:meth:`sample_prior`).
@@ -154,6 +155,7 @@ class CostAwareProposal(Simulator):
 
         all_outputs = {}
         all_ks = []
+        all_costs = []
 
         logging.info(f"Cost Aware simulator does rejection sampling of the prior for {n_k} different k values")
 
@@ -165,6 +167,7 @@ class CostAwareProposal(Simulator):
 
             # Rejection sampling loop for parameters only
             accepted_theta = []
+            accepted_costs = []
             current_count = 0
             attempts = 0
             while current_count < current_batch_size and attempts < self.max_attempts:
@@ -175,12 +178,13 @@ class CostAwareProposal(Simulator):
                 sample_size = max(needed, current_batch_size)
                 theta_batch = np.stack([self.prior() for _ in range(sample_size)])
 
-                # Evaluate predicate
-                mask = self._predicate({"parameters": theta_batch}, k=k_val)
+                # Evaluate predicate; reuse these cost evaluations for the weights later
+                mask, predicted_cost = self._predicate({"parameters": theta_batch}, k=k_val)
                 accepted_batch = theta_batch[mask]
 
                 if len(accepted_batch) > 0:
                     accepted_theta.append(accepted_batch)
+                    accepted_costs.append(predicted_cost[mask])
                     current_count += len(accepted_batch)
 
             if current_count < current_batch_size:
@@ -198,9 +202,11 @@ class CostAwareProposal(Simulator):
             # Concatenate and truncate to exact size
             if accepted_theta:
                 theta_accepted = np.concatenate(accepted_theta)[:current_batch_size]
+                cost_accepted = np.concatenate(accepted_costs)[:current_batch_size]
             else:
                 logging.warning("No samples were accepted. Try adjusting gmin or k.")
                 theta_accepted = np.array([]).reshape(0, *self.prior().shape)
+                cost_accepted = np.array([])
 
             res = {"parameters": theta_accepted}
 
@@ -211,11 +217,12 @@ class CostAwareProposal(Simulator):
 
             # Use the actual number of accepted samples for k values to avoid length mismatch
             all_ks.append(np.full(len(theta_accepted), k_val))
+            all_costs.append(cost_accepted)
 
         # Reconstruct results dictionary
         final_results = {key: np.concatenate(vals) for key, vals in all_outputs.items()}
         final_results["k"] = np.concatenate(all_ks)
-        final_results["weights"] = self.compute_weights(final_results)
+        final_results["sample_weight"] = self.compute_weights(final_results, costs=np.concatenate(all_costs))
 
         return final_results
 
@@ -237,7 +244,7 @@ class CostAwareProposal(Simulator):
         return np.maximum(self.gmin, (cost + self.gmin) ** k)
 
     def compute_weights_per_k(
-        self, samples: dict[str, np.ndarray] | np.ndarray, k: float
+        self, samples: dict[str, np.ndarray] | np.ndarray, k: float, costs: np.ndarray | None = None
     ) -> np.ndarray:
         """Compute importance weights for samples using a scalar k.
 
@@ -248,19 +255,25 @@ class CostAwareProposal(Simulator):
             the ``cost_model`` unchanged.
         k : float
             Power factor for cost regularization.
+        costs : np.ndarray, optional
+            Predicted costs for the batch. If not provided, they are computed
+            by evaluating the ``cost_model``.
 
         Returns
         -------
         weights : np.ndarray
             Importance weights for the samples, with shape ``(batch_size,)``.
         """
-        costs = self.cost_model(samples)
+        if costs is None:
+            costs = self.cost_model(samples)
 
         g_accepted = self._regularize_cost(costs, k=k)
 
         return g_accepted / np.sum(g_accepted) if len(g_accepted) > 0 else np.array([])
 
-    def compute_weights(self, accepted_samples: dict[str, np.ndarray]) -> np.ndarray:
+    def compute_weights(
+        self, accepted_samples: dict[str, np.ndarray], costs: np.ndarray | None = None
+    ) -> np.ndarray:
         """Compute importance weights for the accepted samples.
 
         Parameters
@@ -268,6 +281,10 @@ class CostAwareProposal(Simulator):
         accepted_samples : dict of str to np.ndarray
             A dictionary containing a 'k' array, with all other entries passed
             to the ``cost_model`` unchanged.
+        costs : np.ndarray, optional
+            Predicted costs for all samples, aligned with the row order of
+            ``accepted_samples``. If not provided, they are computed by
+            evaluating the ``cost_model``.
 
         Returns
         -------
@@ -281,7 +298,8 @@ class CostAwareProposal(Simulator):
 
         for k in distinct_ks:
             mask = k_vals == k
-            weights[mask] = self.compute_weights_per_k(self._subset(accepted_samples, mask), k)
+            costs_k = None if costs is None else costs[mask]
+            weights[mask] = self.compute_weights_per_k(self._subset(accepted_samples, mask), k, costs_k)
 
         return weights / len(distinct_ks)
 
@@ -360,11 +378,14 @@ class CostAwareProposal(Simulator):
 
         return {"ess": ess, "cg": cg}
 
-    def _predicate(self, samples: dict[str, np.ndarray] | np.ndarray, k: float) -> np.ndarray:
+    def _predicate(
+        self, samples: dict[str, np.ndarray] | np.ndarray, k: float
+    ) -> tuple[np.ndarray, np.ndarray]:
         """The cost-aware acceptance predicate.
 
         Given a batch of samples, this returns a boolean array indicating which
-        samples are accepted based on their predicted cost.
+        samples are accepted based on their predicted cost, together with the
+        predicted costs themselves so callers can reuse the evaluation.
 
         Parameters
         ----------
@@ -378,6 +399,10 @@ class CostAwareProposal(Simulator):
         -------
         accept : np.ndarray
             A boolean array of shape ``(batch_size,)``.
+        predicted_cost : np.ndarray
+            The predicted cost for each sample, with shape ``(batch_size,)``,
+            returned so callers can reuse the evaluation instead of re-running
+            the ``cost_model``.
         """
         predicted_cost = self.cost_model(samples)
 
@@ -387,4 +412,5 @@ class CostAwareProposal(Simulator):
         prob_accept = self.gmin / g_val
 
         # Rejection sampling: accept if random draw U(0, 1) <= prob_accept
-        return np.random.random(len(prob_accept)) <= prob_accept
+        accept = np.random.random(len(prob_accept)) <= prob_accept
+        return accept, predicted_cost

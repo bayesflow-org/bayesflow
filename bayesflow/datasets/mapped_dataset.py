@@ -23,9 +23,9 @@ class MappedDataset(FiniteDataset):
 
     Parameters
     ----------
-    indices : Sequence[Any]
-        Finite sequence of index objects passed verbatim to ``map_fn``. May be
-        integers, tuples, file paths, or any other type.
+    indices : Sequence[Any] or np.ndarray
+        Finite pool of index objects passed verbatim to ``map_fn``, e.g. integers,
+        tuples, file paths or array rows.
     map_fn : Callable[[Any], dict[str, np.ndarray]]
         Function mapping one index to one sample dict. Values must be NumPy arrays
         without a batch dimension; the batch dimension is added by stacking.
@@ -48,7 +48,10 @@ class MappedDataset(FiniteDataset):
     --------
     Time-series crop dataset::
 
-        all_indices = [(series_i, t) for series_i, (lo, hi) in enumerate(valid_ranges) for t in range(lo, hi + 1)]
+        all_indices = np.array(
+            [(series_i, t) for series_i, (lo, hi) in enumerate(valid_ranges) for t in range(lo, hi + 1)],
+            dtype="int32",
+        )
 
 
         def make_sample(idx):
@@ -66,7 +69,7 @@ class MappedDataset(FiniteDataset):
 
     def __init__(
         self,
-        indices: Sequence[Any],
+        indices: Sequence[Any] | np.ndarray,
         map_fn: Callable[[Any], dict[str, np.ndarray]],
         batch_size: int,
         adapter: Adapter | None = None,
@@ -76,15 +79,15 @@ class MappedDataset(FiniteDataset):
         drop_last: bool = False,
         **kwargs,
     ):
-        self._index_pool = list(indices)
+        self._index_pool = indices if hasattr(indices, "__getitem__") else list(indices)
         super().__init__(len(self._index_pool), batch_size, shuffle=shuffle, drop_last=drop_last, **kwargs)
         self.map_fn = map_fn
         self.adapter = adapter
         self.augmentations = augmentations or []
 
-    def get_batch_by_sample_indices(self, positions: np.ndarray) -> dict:
-        """Return a batch by calling ``map_fn`` for each position in the pool."""
-        samples = [self.map_fn(self._index_pool[int(p)]) for p in positions]
+    def get_batch_by_sample_indices(self, indices: np.ndarray) -> dict:
+        """Return a batch by calling ``map_fn`` on the pool entries at ``indices``."""
+        samples = [self.map_fn(self._index_pool[int(i)]) for i in indices]
         batch = tree_stack(samples)
         batch = apply_augmentations(batch, self.augmentations)
         if self.adapter is not None:

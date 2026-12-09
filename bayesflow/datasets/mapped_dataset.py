@@ -76,14 +76,11 @@ class MappedDataset(FiniteDataset):
         drop_last: bool = False,
         **kwargs,
     ):
-        super().__init__(shuffle=shuffle, drop_last=drop_last, **kwargs)
         self._index_pool = list(indices)
+        super().__init__(len(self._index_pool), batch_size, shuffle=shuffle, drop_last=drop_last, **kwargs)
         self.map_fn = map_fn
-        self.batch_size = batch_size
         self.adapter = adapter
         self.augmentations = augmentations or []
-        self.num_samples = len(self._index_pool)
-        self._init_indices()
 
     def get_batch_by_sample_indices(self, positions: np.ndarray) -> dict:
         """Return a batch by calling ``map_fn`` for each position in the pool."""

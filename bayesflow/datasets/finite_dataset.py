@@ -10,36 +10,37 @@ class FiniteDataset(keras.utils.PyDataset, ABC):
     One epoch equals one full pass over all ``num_samples`` items. Contrasts with
     :class:`~bayesflow.datasets.OnlineDataset`, which is generative with no finite pool.
 
-    Subclasses must set ``num_samples`` and ``batch_size``, call :meth:`_init_indices`,
-    and implement :meth:`get_batch_by_sample_indices`.
+    Subclasses implement :meth:`get_batch_by_sample_indices`.
 
-    Attributes
+    Parameters
     ----------
     num_samples : int
         Total number of samples in the dataset.
     batch_size : int
         Number of samples per batch.
-    drop_last : bool
-        Whether the last batch is dropped if it has fewer than ``batch_size`` samples.
+    shuffle : bool, optional
+        Whether to shuffle at initialisation and after each epoch. Default ``True``.
+    drop_last : bool, optional
+        Whether to drop the last batch if it contains fewer than ``batch_size`` samples.
+        Default is ``False``.
+    **kwargs
+        Additional keyword arguments forwarded to :class:`keras.utils.PyDataset`.
+
+    Attributes
+    ----------
     indices : np.ndarray of shape (num_samples,)
-        Shuffled integer positions array; reshuffled after each epoch.
+        Shuffled integer positions array. Reshuffled after each epoch.
     """
 
-    num_samples: int
-    batch_size: int
-
-    def __init__(self, *, shuffle: bool = True, drop_last: bool = False, **kwargs):
+    def __init__(self, num_samples: int, batch_size: int, *, shuffle: bool = True, drop_last: bool = False, **kwargs):
         super().__init__(**kwargs)
-        self._shuffle = shuffle
+        self.num_samples = num_samples
+        self.batch_size = batch_size
         self.drop_last = drop_last
+        self._shuffle = shuffle
 
-    def _init_indices(self) -> None:
-        """Initialise the shuffled positions array.
-
-        Must be called by subclasses after ``num_samples`` and ``batch_size`` are set.
-        """
-        self.indices = np.arange(self.num_samples, dtype="int64")
-        if self._shuffle:
+        self.indices = np.arange(num_samples, dtype="int64")
+        if shuffle:
             self.shuffle()
 
     @property

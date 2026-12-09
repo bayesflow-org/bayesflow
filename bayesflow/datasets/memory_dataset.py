@@ -42,26 +42,21 @@ class MemoryDataset(FiniteDataset):
         data: Mapping[str, np.ndarray],
         batch_size: int,
         adapter: Adapter | None,
-        num_samples: int = None,
+        num_samples: int | None = None,
         *,
-        augmentations: Callable | Mapping[str, Callable] | Sequence[Callable] = None,
+        augmentations: Callable | Mapping[str, Callable] | Sequence[Callable] | None = None,
         shuffle: bool = True,
         drop_last: bool = False,
         **kwargs,
     ):
-        super().__init__(shuffle=shuffle, drop_last=drop_last, **kwargs)
-        self.batch_size = batch_size
+        if num_samples is None:
+            num_samples = self._get_num_samples_from_data(data)
+            logging.debug(f"Automatically determined {num_samples} samples in data.")
+
+        super().__init__(num_samples, batch_size, shuffle=shuffle, drop_last=drop_last, **kwargs)
         self.data = data
         self.adapter = adapter
-
-        if num_samples is None:
-            self.num_samples = self._get_num_samples_from_data(data)
-            logging.debug(f"Automatically determined {self.num_samples} samples in data.")
-        else:
-            self.num_samples = num_samples
-
         self.augmentations = augmentations or []
-        self._init_indices()
 
     def get_batch_by_sample_indices(self, indices: np.ndarray) -> dict:
         """Return a batch for explicit sample indices via vectorized ``np.take``."""

@@ -5,7 +5,7 @@ import numpy as np
 import keras
 
 
-class MultiDataset(keras.utils.PyDataset):
+class SemiSupervisedDataset(keras.utils.PyDataset):
     """A dataset that combines multiple named datasets into a single batch.
 
     On each step, one batch is drawn from every constituent dataset and returned
@@ -19,7 +19,7 @@ class MultiDataset(keras.utils.PyDataset):
     ----------
     **datasets : keras.utils.PyDataset
         Named datasets to combine. Pass as keyword arguments, e.g.
-        ``MultiDataset(labeled=ds1, unlabeled=ds2)``.
+        ``SemiSupervisedDataset(labeled=ds1, unlabeled=ds2)``.
     """
 
     def __init__(self, **datasets):
@@ -49,5 +49,5 @@ class MultiDataset(keras.utils.PyDataset):
         return {"datasets": self.datasets}
 
     @classmethod
-    def from_config(cls, config: dict) -> "MultiDataset":
+    def from_config(cls, config: dict) -> "SemiSupervisedDataset":
         return cls(**config["datasets"])

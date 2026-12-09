@@ -6,7 +6,7 @@ effective training strategy (e.g., online or offline).
 
 from .finite_dataset import FiniteDataset
 from .memory_dataset import MemoryDataset
-from .offline_dataset import OfflineDataset  # backward-compat alias for MemoryDataset
+from .offline_dataset import OfflineDataset
 from .mapped_dataset import MappedDataset
 from .disk_dataset import DiskDataset
 from .online_dataset import OnlineDataset

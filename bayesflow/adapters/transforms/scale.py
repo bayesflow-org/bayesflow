@@ -28,4 +28,4 @@ class Scale(ElementwiseTransform):
         ldj = ops.broadcast_to(ldj, ops.shape(data))
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return ldj

@@ -608,6 +608,43 @@ def test_autoregressive_log_prob_combines_sequence_and_fixed_coordinate_masks():
     np.testing.assert_allclose(_numpy(actual), _numpy(expected), rtol=1e-6, atol=1e-6)
 
 
+@pytest.mark.parametrize("use_sequence_mask", [False, True], ids=["full_sequences", "packetwise"])
+def test_autoregressive_log_prob_excludes_adapter_jacobian_of_fixed_targets(use_sequence_mask):
+    estimator = AutoregressiveEstimator(
+        inference_network=_RecordingInferenceNetwork(),
+        encoder_network=_IdentityEncoder(),
+        decoder_network=_RecordingDecoder(),
+        adapter=Adapter().log("inference_variables"),
+        standardize=None,
+    )
+    targets = np.asarray(
+        [
+            [[1.0, 2.0], [3.0, 6.0], [5.0, 10.0]],
+            [[2.0, 4.0], [4.0, 8.0], [6.0, 12.0]],
+        ],
+        dtype=np.float32,
+    )
+    fixed_target_mask = np.asarray(
+        [
+            [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            [[1.0, 1.0], [0.0, 0.0], [1.0, 0.0]],
+        ],
+        dtype=np.float32,
+    )
+    sequence_mask = np.asarray([[1.0, 1.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32)
+    kwargs = {"inference_mask": sequence_mask} if use_sequence_mask else {}
+    step_weights = sequence_mask if use_sequence_mask else np.ones_like(sequence_mask)
+    data = {"inference_variables": targets, "summary_variables": targets}
+
+    masked = estimator.log_prob(data, to_numpy=False, fixed_target_mask=fixed_target_mask, **kwargs)
+    unmasked = estimator.log_prob(data, to_numpy=False, **kwargs)
+
+    step_log_det = -np.sum(np.log(targets) * fixed_target_mask, axis=-1)
+    np.testing.assert_allclose(_numpy(masked), np.sum(step_log_det * step_weights, axis=-1), rtol=1e-6)
+    step_log_det = -np.sum(np.log(targets), axis=-1)
+    np.testing.assert_allclose(_numpy(unmasked), np.sum(step_log_det * step_weights, axis=-1), rtol=1e-6)
+
+
 class _RecordingEstimator(Estimator):
     def __init__(self):
         super().__init__()

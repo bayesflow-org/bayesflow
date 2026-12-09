@@ -2,6 +2,7 @@ from bayesflow.types import Tensor
 from bayesflow.utils.serialization import serializable, serialize
 
 from .elementwise_transform import ElementwiseTransform
+from .log_det_jac_utils import add_log_det_jac
 from .transform import Transform
 
 
@@ -62,23 +63,31 @@ class MapTransform(Transform):
         return data
 
     def log_det_jac(
-        self, data: dict[str, Tensor], log_det_jac: dict[str, Tensor], *, strict: bool = True, **kwargs
+        self,
+        data: dict[str, Tensor],
+        log_det_jac: dict[str, Tensor],
+        *,
+        strict: bool = True,
+        inverse: bool = False,
+        **kwargs,
     ) -> dict[str, Tensor]:
-        data = data.copy()
+        log_det_jac = log_det_jac.copy()
 
         if strict:
             self._check_keys(data)
 
         for key, transform in self.transform_map.items():
-            if key in data:
-                ldj = transform.log_det_jac(data[key], **kwargs)
+            if key not in data:
+                continue
 
-                if ldj is None:
-                    continue
-                elif key in log_det_jac:
-                    log_det_jac[key] += ldj
-                else:
-                    log_det_jac[key] = ldj
+            if key in log_det_jac:
+                # keep earlier element-wise contributions aligned with the (possibly reshaped) data
+                log_det_jac[key] = transform.rearrange_log_det_jac(log_det_jac[key], data[key], inverse=inverse)
+
+            ldj = transform.log_det_jac(data[key], inverse=inverse, **kwargs)
+
+            if ldj is not None:
+                log_det_jac[key] = add_log_det_jac(log_det_jac.get(key), ldj)
 
         return log_det_jac
 

@@ -40,6 +40,7 @@ from .transforms import (
     Take,
     NanToNum,
 )
+from .transforms.log_det_jac_utils import sum_except_batch
 from .transforms.filter_transform import Predicate
 
 
@@ -126,7 +127,7 @@ class Adapter(MutableSequence[Transform]):
         return serialize(config)
 
     def forward(
-        self, data: dict[str, Any], *, log_det_jac: bool = False, **kwargs
+        self, data: dict[str, Any], *, log_det_jac: bool = False, reduce_log_det_jac: bool = True, **kwargs
     ) -> dict[str, Tensor] | tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Apply the transforms in the forward direction.
 
@@ -136,6 +137,11 @@ class Adapter(MutableSequence[Transform]):
             The data to be transformed.
         log_det_jac: bool, optional
             Whether to return the log determinant of the Jacobian of the transforms.
+        reduce_log_det_jac: bool, optional
+            If True (default), the log determinant of each variable is summed over all axes except the
+            first (batch) axis. If False, element-wise contributions are kept with the shape of the
+            transformed variable, e.g. to exclude fixed coordinates before summing. Variables with a
+            transform that couples coordinates (e.g. ``as_simplex``) always have one value per batch element.
         **kwargs : dict
             Additional keyword arguments passed to each transform.
 
@@ -156,10 +162,13 @@ class Adapter(MutableSequence[Transform]):
             log_det_jac = transform.log_det_jac(data, log_det_jac=log_det_jac, **kwargs)
             data = transformed_data
 
+        if reduce_log_det_jac:
+            log_det_jac = keras.tree.map_structure(sum_except_batch, log_det_jac)
+
         return data, log_det_jac
 
     def inverse(
-        self, data: dict[str, Any], *, log_det_jac: bool = False, **kwargs
+        self, data: dict[str, Any], *, log_det_jac: bool = False, reduce_log_det_jac: bool = True, **kwargs
     ) -> dict[str, Tensor] | tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Apply the transforms in the inverse direction.
 
@@ -169,6 +178,10 @@ class Adapter(MutableSequence[Transform]):
             The data to be transformed.
         log_det_jac: bool, optional
             Whether to return the log determinant of the Jacobian of the transforms.
+        reduce_log_det_jac: bool, optional
+            If True (default), the log determinant of each variable is summed over all axes except the
+            first (batch) axis. If False, element-wise contributions are kept with the shape of the
+            variable. See :meth:`forward`.
         **kwargs : dict
             Additional keyword arguments passed to each transform.
 
@@ -187,6 +200,9 @@ class Adapter(MutableSequence[Transform]):
         for transform in reversed(self.transforms):
             data = transform(data, inverse=True, **kwargs)
             log_det_jac = transform.log_det_jac(data, log_det_jac, inverse=True, **kwargs)
+
+        if reduce_log_det_jac:
+            log_det_jac = keras.tree.map_structure(sum_except_batch, log_det_jac)
 
         return data, log_det_jac
 

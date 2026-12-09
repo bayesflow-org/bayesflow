@@ -7,6 +7,7 @@ from bayesflow.types import Tensor
 from bayesflow.utils.serialization import serialize, serializable
 
 from .transform import Transform
+from .log_det_jac_utils import is_elementwise_log_det_jac, sum_except_batch
 
 
 @serializable("bayesflow.adapters")
@@ -141,15 +142,29 @@ class Concatenate(Transform):
 
             return log_det_jac
 
-        required_keys = set(self.keys)
-        available_keys = set(log_det_jac.keys())
-        common_keys = available_keys & required_keys
+        parts = {key: log_det_jac.pop(key) for key in self.keys if key in log_det_jac}
 
-        if len(common_keys) == 0:
+        if not parts:
             return log_det_jac
 
-        parts = [log_det_jac.pop(key) for key in common_keys]
+        elementwise = all(key in data for key in self.keys) and all(
+            is_elementwise_log_det_jac(part, data[key]) for key, part in parts.items()
+        )
 
-        log_det_jac[self.into] = sum(parts)
+        if not elementwise:
+            # at least one part was reduced to one value per batch element (e.g. by a transform that
+            # couples coordinates), so only the total can be kept
+            log_det_jac[self.into] = sum(sum_except_batch(part) for part in parts.values())
+            return log_det_jac
+
+        # concatenate the element-wise contributions like the data, with zeros for keys without any
+        dtype = ops.dtype(next(iter(parts.values())))
+        log_det_jac[self.into] = ops.concatenate(
+            [
+                ops.cast(parts[key], dtype) if key in parts else ops.zeros(ops.shape(data[key]), dtype=dtype)
+                for key in self.keys
+            ],
+            axis=self.axis,
+        )
 
         return log_det_jac

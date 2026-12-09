@@ -5,6 +5,7 @@ import keras
 import numpy as np
 
 from bayesflow.adapters import Adapter
+from bayesflow.adapters.transforms.log_det_jac_utils import masked_sum_log_det_jac
 from bayesflow.networks import InferenceNetwork, TimeSeriesTransformer
 from bayesflow.networks.decoders import RecurrentDecoder, TransformerDecoder
 from bayesflow.masking import MaskHandler, MaskName
@@ -305,6 +306,7 @@ class AutoregressiveEstimator(BasicEstimator):
                 data,
                 strict=False,
                 log_det_jac=True,
+                reduce_log_det_jac=False,
                 stage="inference",
             )
         else:
@@ -358,13 +360,18 @@ class AutoregressiveEstimator(BasicEstimator):
         )
         step_log_prob = step_log_prob + standardizer_log_det
         if inference_mask is None:
-            adapter_log_det = keras.ops.cast(
-                adapter_log_det.get("inference_variables", 0.0),
-                step_log_prob.dtype,
-            )
+            adapter_log_det = adapter_log_det.get("inference_variables")
+            if adapter_log_det is None:
+                adapter_log_det = 0.0
+            else:
+                # fixed targets are conditioned on, so their adapter Jacobian must not enter the density
+                adapter_log_det = masked_sum_log_det_jac(
+                    adapter_log_det, adapted["inference_variables"], mask=masks.fixed_target_mask
+                )
+            adapter_log_det = keras.ops.cast(adapter_log_det, step_log_prob.dtype)
         else:
             adapter_log_det = keras.ops.cast(0.0, step_log_prob.dtype)
-            packet_log_det = self._packetwise_adapter_log_det(raw_variables)
+            packet_log_det = self._packetwise_adapter_log_det(raw_variables, masks.fixed_target_mask)
             if packet_log_det is not None:
                 step_log_prob += packet_log_det
 
@@ -423,18 +430,30 @@ class AutoregressiveEstimator(BasicEstimator):
         # Torch's MPS backend may squeeze the singleton output dimension.
         return -keras.ops.reshape(step_nll, keras.ops.shape(inference_mask))
 
-    def _packetwise_adapter_log_det(self, inference_variables: Tensor) -> Tensor | None:
-        """Compute one adapter Jacobian correction per sequence position."""
+    def _packetwise_adapter_log_det(
+        self, inference_variables: Tensor, fixed_target_mask: Tensor | None = None
+    ) -> Tensor | None:
+        """Compute one adapter Jacobian correction per sequence position, excluding fixed targets."""
         if not self.adapter.transforms:
             return None
 
         packet_shape = keras.ops.shape(inference_variables)[:-1]
         packets = keras.ops.reshape(inference_variables, (-1, 1, keras.ops.shape(inference_variables)[-1]))
         raw_packets = self.adapter({"inference_variables": packets}, inverse=True, strict=False)
-        _, log_det = self.adapter(raw_packets, strict=False, log_det_jac=True, stage="inference")
+        _, log_det = self.adapter(
+            raw_packets, strict=False, log_det_jac=True, reduce_log_det_jac=False, stage="inference"
+        )
         if "inference_variables" not in log_det:
             return None
-        return keras.ops.reshape(log_det["inference_variables"], packet_shape)
+
+        if fixed_target_mask is not None:
+            fixed_target_mask = keras.ops.reshape(
+                keras.ops.broadcast_to(fixed_target_mask, keras.ops.shape(inference_variables)),
+                keras.ops.shape(packets),
+            )
+
+        log_det = masked_sum_log_det_jac(log_det["inference_variables"], packets, mask=fixed_target_mask)
+        return keras.ops.reshape(log_det, packet_shape)
 
     def _validate_decoder_horizon(self, horizon: int, memory_length: int, sampling: bool = False):
         aligned = isinstance(self.decoder_network, RecurrentDecoder) or getattr(

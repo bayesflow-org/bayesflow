@@ -6,6 +6,7 @@ import numpy as np
 import keras
 
 from bayesflow.adapters import Adapter
+from bayesflow.adapters.transforms.log_det_jac_utils import masked_sum_log_det_jac
 from bayesflow.networks import InferenceNetwork, SummaryNetwork
 from bayesflow.masking import MaskHandler, MaskName
 from bayesflow.types import Tensor
@@ -361,7 +362,9 @@ class BasicEstimator(Estimator):
         # NOTE: We cannot use _prepare_conditions here because we need
         # log_det_jac from the adapter call (log_det_jac=True), which
         # _prepare_conditions does not support.
-        adapted, log_det_jac = self.adapter(data, strict=False, log_det_jac=True, stage="inference")
+        adapted, log_det_jac = self.adapter(
+            data, strict=False, log_det_jac=True, reduce_log_det_jac=False, stage="inference"
+        )
         inference_kwargs = self._prepare_inference_kwargs(kwargs, adapted=adapted)
 
         summary_kwargs = MaskHandler.collect_summary_masks(adapted)
@@ -391,7 +394,14 @@ class BasicEstimator(Estimator):
             log_det_jac_mask=log_det_jac_mask,
         )
 
-        log_det_jac = log_det_jac.get("inference_variables", 0.0)
+        # fixed targets are conditioned on, so their adapter Jacobian must not enter the density either
+        adapter_log_det_jac = log_det_jac.get("inference_variables")
+        if adapter_log_det_jac is None:
+            log_det_jac = 0.0
+        else:
+            log_det_jac = masked_sum_log_det_jac(
+                adapter_log_det_jac, adapted["inference_variables"], mask=log_det_jac_mask
+            )
         log_det_jac += log_det_jac_std
 
         log_prob = self.inference_network.log_prob(

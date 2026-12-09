@@ -4,6 +4,7 @@ from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
 
 from .elementwise_transform import ElementwiseTransform
+from .log_det_jac_utils import rearrange_like_data
 
 
 @serializable("bayesflow.adapters")
@@ -57,3 +58,6 @@ class ExpandDims(ElementwiseTransform):
 
     def inverse(self, data: Tensor, **kwargs) -> Tensor:
         return ops.squeeze(data, axis=self.axis)
+
+    def rearrange_log_det_jac(self, log_det_jac: Tensor, data: Tensor, inverse: bool = False) -> Tensor:
+        return rearrange_like_data(self, log_det_jac, data, inverse=inverse)

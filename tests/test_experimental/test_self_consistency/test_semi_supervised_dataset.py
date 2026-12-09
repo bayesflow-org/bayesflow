@@ -1,7 +1,7 @@
 import numpy as np
 
 
-def test_composite_dataset(dataset, labeled_dataset, unlabeled_dataset):
+def test_semi_supervised_dataset(dataset, labeled_dataset, unlabeled_dataset):
     assert dataset.num_batches == labeled_dataset.num_batches
 
     # test returned keys

@@ -9,7 +9,7 @@ from .mean_flow import MeanFlow
 from .multilevel_simulator import MultilevelSimulator, from_table
 from .multilevel_adapter import MultilevelAdapter
 from .multilevel_estimator import MultilevelEstimator, MultilevelEncoder
-from .self_consistency import SemiSupervisedEstimator, SelfConsistencyLoss, CompositeDataset
+from .self_consistency import SemiSupervisedEstimator, SelfConsistencyLoss, SemiSupervisedDataset
 
 from ..utils._docs import _add_imports_to_all
 

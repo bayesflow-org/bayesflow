@@ -7,12 +7,13 @@ import numpy as np
 
 from bayesflow.adapters import Adapter
 
+from ..multilevel_adapter import MultilevelAdapter
 from ..multilevel_simulator import MultilevelSimulator
 from ..multilevel_simulator.indexing_helpers import concatenated_ranges, group_ids
 from ..multilevel_simulator.samples import GraphSamples, num_datasets, select
 from ..graphs import InvertedGraph, SimulationGraph
 from ..graphs.simulation_graph import is_exchangeable, is_interior
-from .encoder import gather, segment_mean, sum_per_dataset
+from .encoder import gather, segment_mean
 
 
 class MultilevelDataset(keras.utils.PyDataset):
@@ -60,7 +61,7 @@ class MultilevelDataset(keras.utils.PyDataset):
         self.source = source
         self.graph = graph
         self.batch_size = batch_size
-        self.adapter = adapter
+        self.adapter = None if adapter is None else MultilevelAdapter.from_adapter(adapter)
 
         if isinstance(source, MultilevelSimulator):
             self.length = num_batches
@@ -91,7 +92,9 @@ class MultilevelDataset(keras.utils.PyDataset):
             self.order = np.random.permutation(num_datasets(self.source))
 
 
-def to_batch(samples: GraphSamples, graph: InvertedGraph, adapter: Adapter | None = None, padded: bool = False) -> dict:
+def to_batch(
+    samples: GraphSamples, graph: InvertedGraph, adapter: MultilevelAdapter | None = None, padded: bool = False
+) -> dict:
     # Adds groups and steps to the samples and runs the adapter.
     # This is the input that inference networks use
     simulation_graph = graph.expanded_graph.simulation_graph
@@ -112,39 +115,9 @@ def to_batch(samples: GraphSamples, graph: InvertedGraph, adapter: Adapter | Non
         batch = pad(batch)
 
     if adapter is not None:
-        batch = adapt(batch, adapter, simulation_graph)
+        batch = adapter(batch)
 
     return batch
-
-
-def adapt(
-    batch: dict, adapter: Adapter, graph: SimulationGraph, inverse: bool = False, log_det_jac: bool = False, **kwargs
-):
-    # Applies the adapter to the values of every node, and sums the log-determinants per node and dataset
-    root = next(node for node in graph if graph.in_degree(node) == 0)
-    datasets = keras.ops.shape(batch[root]["indices"][root])[0]
-    result = {}
-    jacobians = {}
-
-    for node, entries in batch.items():
-        if log_det_jac:
-            values, node_jacobians = adapter(
-                entries["values"], inverse=inverse, strict=False, log_det_jac=True, **kwargs
-            )
-            jacobians[node] = keras.ops.zeros(datasets)
-
-            for value in node_jacobians.values():
-                value = keras.ops.cast(value, keras.config.floatx())
-                jacobians[node] += sum_per_dataset(value, entries["indices"]["dataset"], datasets)
-        else:
-            values = adapter(entries["values"], inverse=inverse, strict=False, **kwargs)
-
-        result[node] = entries | {"values": values}
-
-    if log_det_jac:
-        return result, jacobians
-
-    return result
 
 
 def tile_batch(batch: dict, copies: int) -> dict:

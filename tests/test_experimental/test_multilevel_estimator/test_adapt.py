@@ -31,7 +31,7 @@ def per_dataset(values, datasets):
 
 
 def test_values_match_adapter_per_node(batch, adapter, estimator):
-    adapted = estimator.adapt(batch)
+    adapted = estimator.adapter(batch)
 
     for node, entries in batch.items():
         expected = adapter(entries["values"], strict=False)
@@ -41,7 +41,7 @@ def test_values_match_adapter_per_node(batch, adapter, estimator):
 
 
 def test_indices_are_unchanged(batch, estimator):
-    adapted = estimator.adapt(batch)
+    adapted = estimator.adapter(batch)
 
     for node, entries in batch.items():
         for column, ids in entries["indices"].items():
@@ -51,7 +51,7 @@ def test_indices_are_unchanged(batch, estimator):
 
 
 def test_inverse_restores_values(batch, estimator):
-    restored = estimator.adapt(estimator.adapt(batch), inverse=True)
+    restored = estimator.adapter(estimator.adapter(batch), inverse=True)
 
     for node, entries in batch.items():
         for variable, value in entries["values"].items():
@@ -61,7 +61,7 @@ def test_inverse_restores_values(batch, estimator):
 
 
 def test_jacobian_is_summed_per_dataset(batch, adapter, estimator):
-    _, jacobians = estimator.adapt(batch, log_det_jac=True)
+    _, jacobians = estimator.adapter(batch, log_det_jac=True)
 
     for node, entries in batch.items():
         _, node_jacobians = adapter(entries["values"], strict=False, log_det_jac=True)
@@ -75,7 +75,7 @@ def test_jacobian_is_summed_per_dataset(batch, adapter, estimator):
 
 def test_works_on_tensors(batch, estimator):
     tensors = keras.tree.map_structure(keras.ops.convert_to_tensor, batch)
-    adapted, jacobians = estimator.adapt(tensors, log_det_jac=True)
+    adapted, jacobians = estimator.adapter(tensors, log_det_jac=True)
 
     for node, entries in adapted.items():
         assert keras.ops.shape(jacobians[node]) == (3,)
@@ -84,10 +84,10 @@ def test_works_on_tensors(batch, estimator):
             assert "int" in keras.backend.standardize_dtype(ids.dtype)
 
 
-def test_to_batch_with_adapter_matches_adapt(estimator, adapter, two_level_simulator):
+def test_to_batch_with_adapter_matches_adapt(estimator, two_level_simulator):
     simulation = two_level_simulator.sample(3)
-    expected = estimator.adapt(to_batch(simulation, estimator.graph))
-    adapted = to_batch(simulation, estimator.graph, adapter)
+    expected = estimator.adapter(to_batch(simulation, estimator.graph))
+    adapted = to_batch(simulation, estimator.graph, estimator.adapter)
 
     for node, entries in expected.items():
         for variable, value in entries["values"].items():

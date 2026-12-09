@@ -12,16 +12,17 @@ from bayesflow.utils.serialization import serializable, serialize
 from ..multilevel_simulator.samples import GraphSamples, NodeSamples, to_tensors
 from ..graphs import InvertedGraph, SimulationGraph
 from ..graphs.simulation_graph import data_nodes
+from ..multilevel_adapter import MultilevelAdapter
+from ..multilevel_adapter.multilevel_adapter import sum_per_dataset
 from .batches import (
     MultilevelDataset,
-    adapt,
     add_sequence_summaries,
     network_variables,
     node_values,
     tile_batch,
     to_batch,
 )
-from .encoder import MultilevelEncoder, gather, segment_count, segment_mean, sum_per_dataset
+from .encoder import MultilevelEncoder, gather, segment_count, segment_mean
 
 
 @serializable("bayesflow.experimental")
@@ -83,7 +84,9 @@ class MultilevelEstimator(Estimator):
         super().__init__(**kwargs)
         self.graph = graph
         self.inference_networks = inference_networks
-        self.adapter = adapter or Adapter()
+        if adapter is None:
+            adapter = Adapter()
+        self.adapter = MultilevelAdapter.from_adapter(adapter)
         self.standardize = standardize
 
         simulation_graph = graph.expanded_graph.simulation_graph
@@ -205,7 +208,7 @@ class MultilevelEstimator(Estimator):
         for node, entries in batch.items():
             observed[node] = entries if node in self.data_nodes else entries | {"values": {}}
 
-        batch = self.standardized(self.adapt(tile_batch(observed, num_samples)), stage="inference")
+        batch = self.standardized(self.adapter(tile_batch(observed, num_samples)), stage="inference")
 
         for i, target_nodes in enumerate(self.networks):
             if target_nodes[0] in self.sequential:
@@ -226,7 +229,7 @@ class MultilevelEstimator(Estimator):
                         value, variable, forward=False
                     )
 
-        batch = self.adapt(batch, inverse=True)
+        batch = self.adapter(batch, inverse=True)
         latent = [node for target_nodes in self.networks for node in target_nodes]
 
         if is_batch:
@@ -284,7 +287,7 @@ class MultilevelEstimator(Estimator):
         if not is_batch:
             data = to_batch(data, self.graph)
 
-        batch, adapter_log_det_jac = self.adapt(data, log_det_jac=True)
+        batch, adapter_log_det_jac = self.adapter(data, log_det_jac=True)
         simulation_graph = self.graph.expanded_graph.simulation_graph
         root = next(node for node in simulation_graph if simulation_graph.in_degree(node) == 0)
         datasets = keras.ops.shape(batch[root]["indices"][root])[0]
@@ -475,34 +478,6 @@ class MultilevelEstimator(Estimator):
 
     def to_batch(self, samples: GraphSamples, padded: bool = False) -> dict:
         return to_batch(samples, self.graph, self.adapter, padded)
-
-    def adapt(self, batch: dict, inverse: bool = False, log_det_jac: bool = False, **kwargs):
-        """
-        Applies the adapter to the values of every node of a batch.
-
-        Indices, groups and steps are left unchanged.
-
-        Parameters
-        ----------
-        batch : dict
-            A batch as returned by :py:meth:`to_batch`.
-        inverse : bool, optional
-            Whether to apply the inverse of the adapter (default is False).
-        log_det_jac : bool, optional
-            Whether to also return the log-determinants of the adapter
-            (default is False).
-        **kwargs
-            Additional keyword arguments passed to the adapter.
-
-        Returns
-        -------
-        dict or tuple[dict, dict[str, Tensor]]
-            The adapted batch. With `log_det_jac`, also the log-determinant of
-            every node, summed per dataset, with shape `(num_datasets,)`.
-        """
-        simulation_graph = self.graph.expanded_graph.simulation_graph
-
-        return adapt(batch, self.adapter, simulation_graph, inverse, log_det_jac, **kwargs)
 
     def join_samples(self, data: dict, samples: dict[str, dict[str, Tensor]], num_samples: int) -> dict:
         """

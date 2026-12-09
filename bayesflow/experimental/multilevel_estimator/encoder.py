@@ -110,10 +110,3 @@ def segment_mean(values, ids, num_segments):
     counts = segment_count(ids, num_segments, totals.dtype)
 
     return totals / keras.ops.maximum(counts, 1.0)
-
-
-def sum_per_dataset(values, datasets, num_datasets):
-    values = keras.ops.reshape(values, (keras.ops.shape(values)[0], -1))
-    row_sums = keras.ops.sum(values, axis=-1)
-
-    return keras.ops.segment_sum(row_sums, datasets, num_segments=num_datasets)

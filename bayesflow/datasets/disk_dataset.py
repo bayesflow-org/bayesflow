@@ -10,12 +10,10 @@ from .mapped_dataset import MappedDataset
 
 
 class DiskDataset(MappedDataset):
-    """Dataset that loads one sample per file from a directory.
+    """A dataset that loads one sample per file from a directory.
 
-    Globs ``root`` for files matching ``pattern``; each matched file is loaded
-    as one sample via ``load_fn``. A thin convenience wrapper around
-    :class:`~bayesflow.datasets.MappedDataset` with ``indices=files`` and
-    ``map_fn=load_fn``.
+    Files matching ``pattern`` are loaded in sorted order with ``load_fn``. Equivalent to a
+    :class:`MappedDataset` with the file paths as indices and ``load_fn`` as ``map_fn``.
 
     Parameters
     ----------
@@ -29,7 +27,7 @@ class DiskDataset(MappedDataset):
         Function that loads one file and returns a sample dict.
         Defaults to :func:`~bayesflow.utils.pickle_load`.
     adapter : Adapter or None
-        Optional adapter applied to every batch after augmentations.
+        Optional adapter to transform the batch.
     augmentations : Callable or Mapping[str, Callable] or Sequence[Callable], optional
         Stochastic transforms applied to each batch before the adapter, typically used
         only during training.
@@ -39,7 +37,7 @@ class DiskDataset(MappedDataset):
         Whether to drop the last batch if it contains fewer than ``batch_size`` samples.
         Default is ``False``.
     **kwargs
-        Additional keyword arguments forwarded to :class:`keras.utils.PyDataset`.
+        Additional keyword arguments passed to the base ``PyDataset``.
     """
 
     def __init__(
@@ -57,7 +55,7 @@ class DiskDataset(MappedDataset):
     ):
         self.root = pl.Path(root)
         self.load_fn = load_fn or pickle_load
-        files = list(map(str, self.root.glob(pattern)))
+        files = sorted(map(str, self.root.glob(pattern)))
 
         super().__init__(
             indices=files,

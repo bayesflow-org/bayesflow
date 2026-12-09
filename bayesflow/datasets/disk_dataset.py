@@ -9,12 +9,6 @@ from bayesflow.utils import pickle_load
 from .mapped_dataset import MappedDataset
 
 
-# def DiskDataset(root, *, pattern="*.pkl", batch_size, load_fn=None, adapter, **kwargs):
-#     files = sorted(Path(root).glob(pattern))
-#     return MappedDataset(indices=files, map_fn=load_fn or pickle_load, batch_size=batch_size,
-#                           adapter=adapter, **kwargs)
-
-
 class DiskDataset(MappedDataset):
     """Dataset that loads one sample per file from a directory.
 

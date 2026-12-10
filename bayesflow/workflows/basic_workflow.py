@@ -10,7 +10,7 @@ import time
 
 import keras
 
-from bayesflow.datasets import OnlineDataset, MemoryDataset, OfflineDataset, MappedDataset, DiskDataset
+from bayesflow.datasets import OnlineDataset, MemoryDataset, MappedDataset, DiskDataset
 from bayesflow.networks import InferenceNetwork, ScoringRuleNetwork, SummaryNetwork
 from bayesflow.simulators import Simulator
 from bayesflow.adapters import Adapter
@@ -320,7 +320,7 @@ class BasicWorkflow(Workflow):
             metric evolution over epochs.
         """
 
-        dataset = OfflineDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
+        dataset = MemoryDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
 
         return self._fit(
             dataset,
@@ -471,7 +471,7 @@ class BasicWorkflow(Workflow):
 
     def fit_mapped(
         self,
-        indices,
+        indices: Sequence | np.ndarray,
         map_fn: Callable,
         epochs: int = 100,
         batch_size: int = 32,
@@ -481,20 +481,15 @@ class BasicWorkflow(Workflow):
         **kwargs,
     ) -> keras.callbacks.History:
         """
-        Train the approximator using a finite index pool with on-demand sample construction.
-
-        Suitable for finite data sources such as crops of stored time series or files on
-        disk, where pre-materializing everything in RAM is impractical. Unlike
-        :meth:`fit_online`, one epoch equals one full, shuffled pass over the index pool.
+        Train the estimator on samples built on demand from a pool of indices,
+        see :class:`~bayesflow.datasets.MappedDataset`. One epoch maps every index once.
 
         Parameters
         ----------
-        indices : Sequence
-            Finite sequence of index objects (integers, tuples, file paths, etc.)
-            passed verbatim to ``map_fn``.
+        indices : Sequence or np.ndarray
+            Pool of indices passed to ``map_fn``.
         map_fn : Callable
-            Function ``map_fn(index) -> dict[str, np.ndarray]`` that constructs a single
-            sample. The returned dict must not include a batch dimension.
+            Function that returns one sample as a dictionary of arrays for one index.
         epochs : int, optional
             The number of training epochs, by default 100.
         batch_size : int, optional
@@ -503,11 +498,10 @@ class BasicWorkflow(Workflow):
             Whether to retain the current state of the optimizer after training,
             by default False.
         validation_data : Mapping[str, np.ndarray] or int, optional
-            A dictionary containing validation data. If an integer is provided,
-            that number of validation samples will be generated (if supported).
-            By default, no validation data is used.
+            A dictionary containing validation data, e.g. ``map_fn`` applied to held-out
+            indices and stacked. An integer requires a simulator. By default, no validation data is used.
         augmentations : dict of str to Callable or Callable, optional
-            Augmentation(s) applied to every batch before the adapter.
+            Augmentations applied to each batch before the adapter, see :meth:`fit_offline`.
         **kwargs : dict, optional
             Additional keyword arguments passed to the underlying `_fit` method.
 

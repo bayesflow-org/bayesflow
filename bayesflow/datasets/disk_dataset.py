@@ -19,8 +19,8 @@ class DiskDataset(MappedDataset):
     ----------
     root : os.PathLike
         Directory containing the sample files.
-    pattern : str, default="*.pkl"
-        Glob pattern used to match files inside ``root``.
+    pattern : str, optional
+        Glob pattern used to match files inside ``root``. Default is ``"*.pkl"``.
     batch_size : int
         Number of samples per batch.
     load_fn : Callable, optional

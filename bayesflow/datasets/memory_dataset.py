@@ -1,5 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 
+import keras
 import numpy as np
 
 from bayesflow.adapters import Adapter
@@ -60,10 +61,15 @@ class MemoryDataset(FiniteDataset):
 
     def get_batch_by_sample_indices(self, indices: np.ndarray) -> dict:
         """Return a batch for explicit sample indices via vectorized ``np.take``."""
-        batch = {
-            key: np.take(value, indices, axis=0) if isinstance(value, np.ndarray) else value
-            for key, value in self.data.items()
-        }
+        batch = {}
+        for key, value in self.data.items():
+            if isinstance(value, np.ndarray):
+                batch[key] = np.take(value, indices, axis=0)
+            elif keras.ops.is_tensor(value):
+                batch[key] = keras.ops.take(value, indices, axis=0)
+            else:
+                batch[key] = value
+
         batch = apply_augmentations(batch, self.augmentations)
         if self.adapter is not None:
             batch = self.adapter(batch)

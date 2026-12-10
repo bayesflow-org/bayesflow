@@ -11,60 +11,48 @@ from .helpers import apply_augmentations
 
 
 class MappedDataset(FiniteDataset):
-    """Dataset backed by a finite index pool and a per-item construction function.
+    """A dataset that builds each sample on demand from a pool of indices.
 
-    Stores only the index pool; each sample is built on demand by calling
-    ``map_fn(index)``. One epoch equals one full, shuffled pass over all indices,
-    giving an honest count of unique items before repetition occurs.
-
-    The right choice for finite data sources such as crops of stored time series
-    or files on disk, where pre-materializing everything in RAM is impractical
-    but the data is not truly generative.
+    Use it when many samples derive from a smaller stored source, such as overlapping
+    windows of stored time series. One epoch maps every index once.
 
     Parameters
     ----------
-    indices : Sequence[Any] or np.ndarray
-        Finite pool of index objects passed verbatim to ``map_fn``, e.g. integers,
-        tuples, file paths or array rows.
-    map_fn : Callable[[Any], dict[str, np.ndarray]]
-        Function mapping one index to one sample dict. Values must be NumPy arrays
-        without a batch dimension; the batch dimension is added by stacking.
+    indices : Sequence or np.ndarray
+        Pool of indices passed to ``map_fn``, e.g. integers, tuples, file paths or array rows.
+    map_fn : Callable
+        Function that returns one sample as a dictionary of arrays for one index.
+        All samples must share keys and shapes, since they are stacked into batches.
+        Keep it deterministic unless the randomness is part of the model.
     batch_size : int
         Number of samples per batch.
     adapter : Adapter or None, optional
-        Optional adapter applied to every batch after augmentations.
+        Optional adapter to transform the batch.
     augmentations : Callable or Mapping[str, Callable] or Sequence[Callable], optional
-        Stochastic transforms applied to each batch before the adapter, typically used
-        only during training.
+        Augmentations applied to each batch before the adapter, see :class:`OnlineDataset`.
     shuffle : bool, optional
-        Whether to shuffle at initialisation and after each epoch. Default ``True``.
+        Whether to shuffle at initialization and after each epoch. Default is ``True``.
     drop_last : bool, optional
         Whether to drop the last batch if it contains fewer than ``batch_size`` samples.
         Default is ``False``.
     **kwargs
-        Additional keyword arguments forwarded to :class:`keras.utils.PyDataset`.
+        Additional keyword arguments passed to the base ``PyDataset``.
 
     Examples
     --------
-    Time-series crop dataset::
+    Forecasting windows from stored time series::
 
-        all_indices = np.array(
-            [(series_i, t) for series_i, (lo, hi) in enumerate(valid_ranges) for t in range(lo, hi + 1)],
-            dtype="int32",
-        )
-
-
-        def make_sample(idx):
-            series_i, t = idx
-            return {"context": ctx, "forecast_target": target}
+        series = [np.random.normal(size=500) for _ in range(3)]
+        P, Q = 48, 12
+        indices = np.array([(i, t) for i, s in enumerate(series) for t in range(P, len(s) - Q + 1)], dtype="int32")
 
 
-        dataset = MappedDataset(
-            indices=all_indices,
-            map_fn=make_sample,
-            batch_size=64,
-            adapter=adapter,
-        )
+        def make_window(index):
+            i, t = index
+            return {"context": series[i][t - P : t, None], "target": series[i][t : t + Q]}
+
+
+        dataset = MappedDataset(indices, make_window, batch_size=64)
     """
 
     def __init__(

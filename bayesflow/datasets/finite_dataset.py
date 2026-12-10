@@ -5,31 +5,29 @@ import keras
 
 
 class FiniteDataset(keras.utils.PyDataset, ABC):
-    """Abstract base for datasets with a finite, shuffled sample pool.
+    """Base class for datasets with a finite pool of samples.
 
-    One epoch equals one full pass over all ``num_samples`` items. Contrasts with
-    :class:`~bayesflow.datasets.OnlineDataset`, which is generative with no finite pool.
-
-    Subclasses implement :meth:`get_batch_by_sample_indices`.
+    One epoch is one pass over all ``num_samples`` samples. Subclasses implement
+    :meth:`get_batch_by_sample_indices`.
 
     Parameters
     ----------
     num_samples : int
-        Total number of samples in the dataset.
+        Number of samples in the pool.
     batch_size : int
         Number of samples per batch.
     shuffle : bool, optional
-        Whether to shuffle at initialisation and after each epoch. Default ``True``.
+        Whether to shuffle at initialization and after each epoch. Default is ``True``.
     drop_last : bool, optional
         Whether to drop the last batch if it contains fewer than ``batch_size`` samples.
         Default is ``False``.
     **kwargs
-        Additional keyword arguments forwarded to :class:`keras.utils.PyDataset`.
+        Additional keyword arguments passed to the base ``PyDataset``.
 
     Attributes
     ----------
-    indices : np.ndarray of shape (num_samples,)
-        Shuffled integer positions array. Reshuffled after each epoch.
+    indices : np.ndarray
+        Positions in ``[0, num_samples)`` in their current order.
     """
 
     def __init__(self, num_samples: int, batch_size: int, *, shuffle: bool = True, drop_last: bool = False, **kwargs):
@@ -73,16 +71,19 @@ class FiniteDataset(keras.utils.PyDataset, ABC):
 
     @abstractmethod
     def get_batch_by_sample_indices(self, indices: np.ndarray) -> dict:
-        """Return a batch for the given integer sample positions.
+        """Return the finished batch for the given sample positions.
+
+        Augmentations and the adapter must already be applied, since ensemble datasets
+        call this method directly.
 
         Parameters
         ----------
         indices : np.ndarray
-            1-D integer array of positions in ``[0, num_samples)``.
+            Integer positions in ``[0, num_samples)``.
 
         Returns
         -------
-        dict of str to np.ndarray
-            Each array has shape ``(len(indices), ...)``.
+        dict
+            Batch with leading dimension ``len(indices)``.
         """
         ...

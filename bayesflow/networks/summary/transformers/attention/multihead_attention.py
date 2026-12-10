@@ -8,6 +8,21 @@ from bayesflow.utils.serialization import serializable, serialize, deserialize
 from bayesflow.networks.helpers import FFN
 
 
+def _broadcast_attention_mask(attention_mask: Tensor | None, query: Tensor, key: Tensor) -> Tensor | None:
+    """Broadcast an attention mask to explicit query and key lengths on the JAX backend.
+
+    Callers such as the summary networks and the transformer decoder pass key-padding masks of
+    shape ``(B, 1, S)``. JAX's cuDNN attention turns the mask into a bias whose last two axes must
+    be exactly ``(T, S)``. Keras 3.15 tries cuDNN without checking this and, when it fails, falls
+    back to XLA with only a logged error instead of raising, even for ``flash_attention=True``.
+    Without this broadcast, such masks would keep FlashAttention from running.
+    """
+    if attention_mask is None or keras.backend.backend() != "jax" or len(attention_mask.shape) < 3:
+        return attention_mask
+    full = keras.ops.ones((keras.ops.shape(query)[1], keras.ops.shape(key)[1]), dtype="bool")
+    return keras.ops.logical_and(keras.ops.cast(attention_mask, "bool"), full)
+
+
 @serializable("bayesflow.networks")
 class MultiHeadAttention(keras.Layer):
     """Pre-LN multi-head attention (MAB) block with a GLU feedforward sublayer.
@@ -53,9 +68,11 @@ class MultiHeadAttention(keras.Layer):
     flash_attention : bool or None, optional
         FlashAttention policy forwarded to Keras. If None, FlashAttention is used whenever
         available unless disabled via ``keras.config.disable_flash_attention()``. If True, it is
-        required and unsupported inputs raise an error. If False, FlashAttention is prohibited,
-        although the backend may still use another optimized attention implementation. By default
-        None.
+        required, and inputs that Keras recognizes as unsupported raise an error. On the JAX
+        backend, Keras (as of 3.15) does not recognize every unsupported input: some, such as odd
+        sequence lengths during training, fall back to XLA attention with only a logged error.
+        If False, FlashAttention is prohibited, although the backend may still use another
+        optimized attention implementation. By default None.
     attention_dtype : {"float16", "bfloat16"} or None, optional
         Mixed compute dtype of the underlying Keras attention layer. Its variables remain in
         ``float32``, while its projections and attention computation use the requested dtype. The
@@ -186,7 +203,7 @@ class MultiHeadAttention(keras.Layer):
             key=key_value,
             value=key_value,
             training=training,
-            attention_mask=attention_mask,
+            attention_mask=_broadcast_attention_mask(attention_mask, query, key_value),
             use_causal_mask=use_causal_mask,
         )
         attention_out = self.attention_dropout(attention_out, training=training)
@@ -250,7 +267,7 @@ class MultiHeadAttention(keras.Layer):
             query,
             key_value_cache[0],
             key_value_cache[1],
-            attention_mask=attention_mask,
+            attention_mask=_broadcast_attention_mask(attention_mask, query, key_value_cache[0]),
             training=training,
             return_attention_scores=False,
         )

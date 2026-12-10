@@ -77,6 +77,45 @@ def test_cached_call_matches_regular_call_without_dropout(x, attention_dtype):
     assert returned_cache is cache
 
 
+@pytest.mark.jax
+@pytest.mark.parametrize("use_cache", [False, True])
+@pytest.mark.parametrize("mask_shape", ["key_padding", "full"])
+def test_masks_reach_jax_attention_with_explicit_query_and_key_lengths(monkeypatch, x, use_cache, mask_shape):
+    # JAX's cuDNN path rejects masks with a broadcast query axis, and Keras then falls back to XLA without raising.
+    block = MultiHeadAttention(embed_dim=8, num_heads=2, dropout=0.0)
+    query = x[:, :2]
+    block(query, x, training=False)
+
+    batch_size, set_size = x.shape[0], x.shape[1]
+    query_length = 1 if use_cache else query.shape[1]
+    keep = np.arange(set_size) < set_size - 2
+    if mask_shape == "key_padding":
+        mask = np.broadcast_to(keep, (batch_size, 1, set_size))
+    else:
+        mask = np.broadcast_to(keep, (batch_size, query_length, set_size))
+    mask = keras.ops.convert_to_tensor(mask)
+
+    seen = []
+    original = block.attention._compute_attention
+
+    def spy(q, k, v, attention_mask=None, *args, **kwargs):
+        seen.append(attention_mask)
+        return original(q, k, v, attention_mask, *args, **kwargs)
+
+    monkeypatch.setattr(block.attention, "_compute_attention", spy)
+
+    if use_cache:
+        cache = block.prepare_key_value(x)
+        block.call_with_cache(query[:, :1], key_value_cache=cache, attention_mask=mask, training=False)
+    else:
+        block(query, x, attention_mask=mask, training=False)
+
+    assert len(seen) == 1
+    assert tuple(seen[0].shape) == (batch_size, query_length, set_size)
+    expected = np.broadcast_to(keep, (batch_size, query_length, set_size))
+    np.testing.assert_array_equal(keras.ops.convert_to_numpy(seen[0]), expected)
+
+
 def test_flash_attention_false_overrides_global_auto_selection():
     previous = keras.config.is_flash_attention_enabled()
     keras.config.enable_flash_attention()

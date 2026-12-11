@@ -10,7 +10,7 @@ import time
 
 import keras
 
-from bayesflow.datasets import OnlineDataset, OfflineDataset, DiskDataset
+from bayesflow.datasets import OnlineDataset, MemoryDataset, MappedDataset, DiskDataset
 from bayesflow.networks import InferenceNetwork, ScoringRuleNetwork, SummaryNetwork
 from bayesflow.simulators import Simulator
 from bayesflow.adapters import Adapter
@@ -320,7 +320,7 @@ class BasicWorkflow(Workflow):
             metric evolution over epochs.
         """
 
-        dataset = OfflineDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
+        dataset = MemoryDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
 
         return self._fit(
             dataset,
@@ -469,6 +469,67 @@ class BasicWorkflow(Workflow):
             **kwargs,
         )
 
+    def fit_mapped(
+        self,
+        indices: Sequence | np.ndarray,
+        map_fn: Callable,
+        epochs: int = 100,
+        batch_size: int = 32,
+        keep_optimizer: bool = False,
+        validation_data: Mapping[str, np.ndarray] | int = None,
+        augmentations: Mapping[str, Callable] | Callable = None,
+        **kwargs,
+    ) -> keras.callbacks.History:
+        """
+        Train the estimator on samples built on demand from a pool of indices,
+        see :class:`~bayesflow.datasets.MappedDataset`. One epoch maps every index once.
+
+        Parameters
+        ----------
+        indices : Sequence or np.ndarray
+            Pool of indices passed to ``map_fn``.
+        map_fn : Callable
+            Function that returns one sample as a dictionary of arrays for one index.
+        epochs : int, optional
+            The number of training epochs, by default 100.
+        batch_size : int, optional
+            The batch size used for training, by default 32.
+        keep_optimizer : bool, optional
+            Whether to retain the current state of the optimizer after training,
+            by default False.
+        validation_data : Mapping[str, np.ndarray] or int, optional
+            A dictionary containing validation data, e.g. ``map_fn`` applied to held-out
+            indices and stacked. An integer requires a simulator. By default, no validation data is used.
+        augmentations : dict of str to Callable or Callable, optional
+            Augmentations applied to each batch before the adapter, see :meth:`fit_offline`.
+        **kwargs : dict, optional
+            Additional keyword arguments passed to the underlying `_fit` method.
+
+        Returns
+        -------
+        history : keras.callbacks.History
+            A history object containing training history, where keys correspond to
+            logged metrics (e.g., loss values) and values are arrays tracking
+            metric evolution over epochs.
+        """
+
+        dataset = MappedDataset(
+            indices=indices,
+            map_fn=map_fn,
+            batch_size=batch_size,
+            adapter=self.adapter,
+            augmentations=augmentations,
+        )
+
+        return self._fit(
+            dataset,
+            epochs,
+            strategy="offline",
+            keep_optimizer=keep_optimizer,
+            validation_data=validation_data,
+            **kwargs,
+        )
+
     def _fit(
         self,
         dataset: keras.utils.PyDataset,
@@ -484,7 +545,7 @@ class BasicWorkflow(Workflow):
             elif isinstance(validation_data, int):
                 raise ValueError(f"No simulator found for generating {validation_data} data sets.")
 
-            validation_data = OfflineDataset(data=validation_data, batch_size=dataset.batch_size, adapter=self.adapter)
+            validation_data = MemoryDataset(data=validation_data, batch_size=dataset.batch_size, adapter=self.adapter)
             monitor = "val_loss"
         else:
             monitor = "loss"

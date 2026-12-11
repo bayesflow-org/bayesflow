@@ -4,9 +4,12 @@ wrap your data-generating process (i.e., your :py:class:`~bayesflow.simulators.S
 effective training strategy (e.g., online or offline).
 """
 
-from .online_dataset import OnlineDataset
+from .finite_dataset import FiniteDataset
+from .memory_dataset import MemoryDataset
 from .offline_dataset import OfflineDataset
+from .mapped_dataset import MappedDataset
 from .disk_dataset import DiskDataset
+from .online_dataset import OnlineDataset
 
 from .ensemble_dataset import EnsembleDataset
 from .ensemble_online_dataset import EnsembleOnlineDataset

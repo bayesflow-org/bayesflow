@@ -117,7 +117,15 @@ from . import (
 )
 
 from .adapters import Adapter
-from .datasets import OfflineDataset, OnlineDataset, DiskDataset, EnsembleDataset
+from .datasets import (
+    FiniteDataset,
+    MemoryDataset,
+    OfflineDataset,
+    MappedDataset,
+    OnlineDataset,
+    DiskDataset,
+    EnsembleDataset,
+)
 from .estimators import (
     Estimator,
     BasicEstimator,

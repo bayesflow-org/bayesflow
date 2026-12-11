@@ -25,3 +25,8 @@
 img[src$=".png"] {
   background-color: transparent !important;
 }
+
+/* sphinxcontrib-mermaid renders a dark theme itself; skip the theme's inversion filter */
+html[data-theme="dark"] pre.mermaid > svg {
+  filter: none;
+}

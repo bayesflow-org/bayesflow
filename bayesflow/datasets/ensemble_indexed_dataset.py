@@ -11,14 +11,15 @@ from .helpers import ring_starts, ring_window_indices
 
 
 class EnsembleIndexedDataset(keras.utils.PyDataset):
-    """Ensemble batches drawn from member-specific windows into an indexable dataset.
+    """Ensemble batches drawn from member-specific windows into a finite dataset.
 
     See :class:`~bayesflow.datasets.EnsembleDataset`, which is the recommended entry point.
 
     Parameters
     ----------
-    dataset : keras.utils.PyDataset
-        An indexable BayesFlow dataset (OfflineDataset, DiskDataset).
+    dataset : FiniteDataset
+        Any :class:`~bayesflow.datasets.FiniteDataset` subclass, or a dataset providing
+        ``batch_size``, ``num_samples`` and ``get_batch_by_sample_indices``.
     member_names : Sequence[str]
         Names of ensemble members, used as dictionary keys.
     data_reuse : float, default=1.0

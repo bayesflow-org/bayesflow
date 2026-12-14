@@ -118,10 +118,7 @@ from . import (
 
 from .adapters import Adapter
 from .datasets import (
-    FiniteDataset,
-    MemoryDataset,
     OfflineDataset,
-    MappedDataset,
     OnlineDataset,
     DiskDataset,
     EnsembleDataset,

@@ -2,12 +2,13 @@ from collections.abc import Mapping, Sequence, Callable
 from typing import Any
 
 import os
+import warnings
 
 import numpy as np
 
 import keras
 
-from bayesflow.datasets import OnlineDataset, MemoryDataset, MappedDataset, DiskDataset
+from bayesflow.datasets import FileSource, OfflineDataset, OnlineDataset, Source
 from bayesflow.datasets.ensemble_dataset import EnsembleDataset
 from bayesflow.networks import InferenceNetwork, ScoringRuleNetwork, SummaryNetwork
 from bayesflow.simulators import Simulator
@@ -33,7 +34,7 @@ class EnsembleWorkflow(BasicWorkflow):
        to automatically create that many members by cloning the network. Set
        ``share_inference_network=True`` to make all members share the same instance instead.
 
-    All fit methods (:meth:`fit_offline`, :meth:`fit_online`, :meth:`fit_disk`) accept a
+    Both fit methods (:meth:`fit_offline`, :meth:`fit_online`) accept a
     ``data_reuse`` parameter in ``[0, 1]`` that controls how much training data is shared across
     ensemble members: ``1.0`` means all members train on identical batches, while lower values
     introduce independent draws to encourage diversity.
@@ -182,25 +183,26 @@ class EnsembleWorkflow(BasicWorkflow):
 
     def fit_offline(
         self,
-        data: Mapping[str, np.ndarray],
+        data: Mapping[str, np.ndarray] | Source,
         epochs: int = 100,
         batch_size: int = 32,
         data_reuse: float = 1.0,
         keep_optimizer: bool = False,
-        validation_data: Mapping[str, np.ndarray] | int | None = None,
+        validation_data: Mapping[str, np.ndarray] | Source | int | None = None,
         augmentations: Mapping[str, Callable] | Callable | None = None,
         **kwargs: Any,
     ) -> keras.callbacks.History:
         """
-        Train the ensemble of estimators offline using a fixed dataset. This approach will be faster than online
-        training, since no computation time is spent in generating new data for each batch,
-        but it assumes that simulations can fit in memory.
+        Train the ensemble of estimators offline on a fixed set of samples. This approach will be faster than
+        online training, since no computation time is spent in generating new data for each batch.
+        The samples are held in memory, or loaded on demand by a :class:`~bayesflow.datasets.sources.Source`.
 
         Parameters
         ----------
-        data : Mapping[str, np.ndarray]
-            A dictionary containing training data where keys represent variable
-            names and values are corresponding realizations.
+        data : Mapping[str, np.ndarray] or Source
+            Training samples, either a dictionary of arrays whose first axis indexes samples,
+            or a :class:`~bayesflow.datasets.sources.Source` such as a :class:`~bayesflow.datasets.sources.MappedSource`
+            or :class:`~bayesflow.datasets.sources.FileSource`.
         epochs : int, optional
             The number of training epochs, by default 100. Consider increasing this number for free-form inference
             networks, such as FlowMatching or ConsistencyModel, which generally need more epochs than CouplingFlows.
@@ -212,8 +214,9 @@ class EnsembleWorkflow(BasicWorkflow):
         keep_optimizer : bool, optional
             Whether to retain the current state of the optimizer after training,
             by default False.
-        validation_data : Mapping[str, np.ndarray] or int, optional
-            A dictionary containing validation data. If an integer is provided,
+        validation_data : Mapping[str, np.ndarray] or Source or int, optional
+            A dictionary of arrays or a :class:`~bayesflow.datasets.sources.Source` with validation
+            samples. If an integer is provided,
             that number of validation samples will be generated (if supported).
             By default, no validation data is used.
         augmentations : dict of str to Callable or Callable, optional
@@ -237,7 +240,7 @@ class EnsembleWorkflow(BasicWorkflow):
             metric evolution over epochs.
         """
 
-        dataset = MemoryDataset(data=data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
+        dataset = OfflineDataset(data, batch_size=batch_size, adapter=self.adapter, augmentations=augmentations)
         dataset = EnsembleDataset(dataset, member_names=self.member_names, data_reuse=data_reuse)
 
         return self._fit(
@@ -256,7 +259,7 @@ class EnsembleWorkflow(BasicWorkflow):
         batch_size: int = 32,
         data_reuse: float = 1.0,
         keep_optimizer: bool = False,
-        validation_data: Mapping[str, np.ndarray] | int | None = None,
+        validation_data: Mapping[str, np.ndarray] | Source | int | None = None,
         augmentations: Mapping[str, Callable] | Callable | None = None,
         **kwargs: Any,
     ) -> keras.callbacks.History:
@@ -279,8 +282,9 @@ class EnsembleWorkflow(BasicWorkflow):
         keep_optimizer : bool, optional
             Whether to retain the current state of the optimizer after training,
             by default False.
-        validation_data : Mapping[str, np.ndarray] or int, optional
-            A dictionary containing validation data. If an integer is provided,
+        validation_data : Mapping[str, np.ndarray] or Source or int, optional
+            A dictionary of arrays or a :class:`~bayesflow.datasets.sources.Source` with validation
+            samples. If an integer is provided,
             that number of validation samples will be generated (if supported).
             By default, no validation data is used.
         augmentations : dict of str to Callable or Callable, optional
@@ -326,142 +330,26 @@ class EnsembleWorkflow(BasicWorkflow):
         load_fn: Callable | None = None,
         epochs: int = 100,
         keep_optimizer: bool = False,
-        validation_data: Mapping[str, np.ndarray] | int | None = None,
+        validation_data: Mapping[str, np.ndarray] | Source | int | None = None,
         augmentations: Mapping[str, Callable] | Callable | None = None,
         **kwargs: Any,
     ) -> keras.callbacks.History:
         """
-        Train the ensemble of estimators using data stored on disk. This approach is suitable for large sets of
-        simulations that don't fit in memory.
-
-        Parameters
-        ----------
-        root : os.PathLike
-            The root directory containing the dataset files.
-        pattern : str, optional
-            A filename pattern to match dataset files, by default ``"*.pkl"``.
-        batch_size : int, optional
-            The batch size used for training, by default 32.
-        data_reuse : float, optional
-            Similarity of training data for ensemble members in ``[0, 1]``, by default 1.0.
-            See also :py:class:`bayesflow.datasets.EnsembleDataset`.
-        load_fn : Callable, optional
-            A function to load dataset files. If None, a default loading
-            function is used.
-        epochs : int, optional
-            The number of training epochs, by default 100. Consider increasing this number for free-form inference
-            networks, such as FlowMatching or ConsistencyModel, which generally need more epochs than CouplingFlows.
-        keep_optimizer : bool, optional
-            Whether to retain the current state of the optimizer after training,
-            by default False.
-        validation_data : Mapping[str, np.ndarray] or int, optional
-            A dictionary containing validation data. If an integer is provided,
-            that number of validation samples will be generated (if supported).
-            By default, no validation data is used.
-        augmentations : dict of str to Callable or Callable, optional
-            Dictionary of augmentation functions to apply to each corresponding key in the batch
-            or a function to apply to the entire batch (possibly adding new keys).
-
-            If you provide a dictionary of functions, each function should accept one element
-            of your output batch and return the corresponding transformed element. Otherwise,
-            your function should accept the entire dictionary output and return a dictionary.
-
-            Note - augmentations are applied before the adapter is called and are generally
-            transforms that you only want to apply during training.
-        **kwargs : dict, optional
-            Additional keyword arguments passed to the underlying `_fit` method.
-
-        Returns
-        -------
-        history : keras.callbacks.History
-            A history object containing training history, where keys correspond to
-            logged metrics (e.g., loss values) and values are arrays tracking
-            metric evolution over epochs.
+        Deprecated. Use ``fit_offline(FileSource(root, pattern, load_fn), ...)`` instead,
+        see :class:`~bayesflow.datasets.sources.FileSource`.
         """
-
-        dataset = DiskDataset(
-            root=root,
-            pattern=pattern,
-            batch_size=batch_size,
-            load_fn=load_fn,
-            adapter=self.adapter,
-            augmentations=augmentations,
+        warnings.warn(
+            "fit_disk is deprecated. Use fit_offline(FileSource(root, pattern, load_fn), ...) instead.",
+            DeprecationWarning,
+            stacklevel=2,
         )
-
-        dataset = EnsembleDataset(dataset, member_names=self.member_names, data_reuse=data_reuse)
-
-        return self._fit(
-            dataset,
-            epochs,
-            strategy="offline",
+        return self.fit_offline(
+            FileSource(root, pattern=pattern, load_fn=load_fn),
+            epochs=epochs,
+            batch_size=batch_size,
+            data_reuse=data_reuse,
             keep_optimizer=keep_optimizer,
             validation_data=validation_data,
-            **kwargs,
-        )
-
-    def fit_mapped(
-        self,
-        indices: Sequence | np.ndarray,
-        map_fn: Callable,
-        epochs: int = 100,
-        batch_size: int = 32,
-        data_reuse: float = 1.0,
-        keep_optimizer: bool = False,
-        validation_data: Mapping[str, np.ndarray] | int = None,
-        augmentations: Mapping[str, Callable] | Callable = None,
-        **kwargs,
-    ) -> keras.callbacks.History:
-        """
-        Train the ensemble of estimators on samples built on demand from a pool of indices,
-        see :class:`~bayesflow.datasets.MappedDataset`. One epoch maps every index once.
-
-        Parameters
-        ----------
-        indices : Sequence or np.ndarray
-            Pool of indices passed to ``map_fn``.
-        map_fn : Callable
-            Function that returns one sample as a dictionary of arrays for one index.
-        epochs : int, optional
-            The number of training epochs, by default 100.
-        batch_size : int, optional
-            The batch size used for training, by default 32.
-        data_reuse : float, optional
-            Similarity of training data for ensemble members in ``[0, 1]``, by default 1.0.
-            See also :py:class:`bayesflow.datasets.EnsembleDataset`.
-        keep_optimizer : bool, optional
-            Whether to retain the current state of the optimizer after training,
-            by default False.
-        validation_data : Mapping[str, np.ndarray] or int, optional
-            A dictionary containing validation data, e.g. ``map_fn`` applied to held-out
-            indices and stacked. An integer requires a simulator. By default, no validation data is used.
-        augmentations : dict of str to Callable or Callable, optional
-            Augmentations applied to each batch before the adapter, see :meth:`fit_offline`.
-        **kwargs : dict, optional
-            Additional keyword arguments passed to the underlying `_fit` method.
-
-        Returns
-        -------
-        history : keras.callbacks.History
-            A history object containing training history, where keys correspond to
-            logged metrics (e.g., loss values) and values are arrays tracking
-            metric evolution over epochs.
-        """
-
-        dataset = MappedDataset(
-            indices=indices,
-            map_fn=map_fn,
-            batch_size=batch_size,
-            adapter=self.adapter,
             augmentations=augmentations,
-        )
-
-        dataset = EnsembleDataset(dataset, member_names=self.member_names, data_reuse=data_reuse)
-
-        return self._fit(
-            dataset,
-            epochs,
-            strategy="offline",
-            keep_optimizer=keep_optimizer,
-            validation_data=validation_data,
             **kwargs,
         )

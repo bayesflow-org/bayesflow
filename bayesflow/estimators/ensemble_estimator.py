@@ -157,7 +157,7 @@ class EnsembleEstimator(Estimator):
         If `dataset` is not provided, a dataset is built from the `simulator`.
         If the model has not been built, it will be built using a batch from the dataset.
 
-        If `dataset` is `OnlineDataset`, `OfflineDataset` or `DiskDataset`,
+        If `dataset` is an `OnlineDataset` or `OfflineDataset`,
         it will be wrapped into an `EnsembleDataset`.
 
         Parameters

@@ -52,6 +52,7 @@ docs = [
   "sphinx-design>=0.6.1",
   "sphinx-polyversion>=2.0.0",
   "sphinxcontrib-bibtex>=2.6.5",
+  "sphinxcontrib-mermaid>=2.1",
 ]
 test = [
   "ipykernel>=7.1.0",

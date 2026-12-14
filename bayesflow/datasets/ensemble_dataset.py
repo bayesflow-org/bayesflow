@@ -6,7 +6,7 @@ import keras
 from bayesflow.utils import logging
 
 from .ensemble_online_dataset import EnsembleOnlineDataset
-from .ensemble_indexed_dataset import EnsembleIndexedDataset
+from .ensemble_offline_dataset import EnsembleOfflineDataset
 
 
 class EnsembleDataset(keras.utils.PyDataset):
@@ -16,9 +16,10 @@ class EnsembleDataset(keras.utils.PyDataset):
     This dataset class is the recommended entry point for training ensembles.
     The wrapped dataset should meet the requirements of any single estimator in
     the :class:`~bayesflow.estimators.EnsembleEstimator`. `EnsembleDataset` supports
-    :class:`~bayesflow.datasets.OnlineDataset`, :class:`~bayesflow.datasets.OfflineDataset`,
-    and :class:`~bayesflow.datasets.DiskDataset` and returns a key-value pair for each
-    ensemble member, containing output of the same structure as the wrapped dataset.
+    :class:`~bayesflow.datasets.OnlineDataset` and
+    :class:`~bayesflow.datasets.OfflineDataset` with any source and returns a key-value pair
+    for each ensemble member, containing output of the same structure as the
+    wrapped dataset.
 
     The wrapper controls how much data is shared between ensemble members through the
     ``data_reuse`` parameter:
@@ -37,16 +38,17 @@ class EnsembleDataset(keras.utils.PyDataset):
         overlapping member batches (sharing is enforced per batch).
         This is implemented by :class:`~bayesflow.datasets.EnsembleOnlineDataset`.
 
-    **OfflineDataset / DiskDataset**
+    **OfflineDataset**
         A member-specific subdataset (window into the full index set) is constructed once
         on initialization. Batches are drawn from these subdatasets and reshuffled on
         ``on_epoch_end`` (sharing is enforced at the subdataset level).
-        This is implemented by :class:`~bayesflow.datasets.EnsembleIndexedDataset`.
+        This is implemented by :class:`~bayesflow.datasets.EnsembleOfflineDataset`.
 
     Parameters
     ----------
     dataset : keras.utils.PyDataset
-        A BayesFlow dataset (OnlineDataset, OfflineDataset, DiskDataset).
+        A BayesFlow dataset (:class:`~bayesflow.datasets.OnlineDataset` or
+        :class:`~bayesflow.datasets.OfflineDataset`).
     member_names: Sequence[str]
         Names of ensemble members, used as dictionary keys.
     data_reuse : float, default=1.0
@@ -55,7 +57,7 @@ class EnsembleDataset(keras.utils.PyDataset):
     drop_last : bool, optional
         Whether to drop the last step of each epoch if fewer than ``batch_size`` samples
         are left for it. If ``None`` (the default), the setting is inherited from the
-        wrapped dataset. Only applies to OfflineDataset / DiskDataset, since online
+        wrapped dataset. Only applies to OfflineDataset, since online
         simulation always produces full batches.
     """
 
@@ -82,7 +84,7 @@ class EnsembleDataset(keras.utils.PyDataset):
                 data_reuse=data_reuse,
             )
         elif hasattr(dataset, "get_batch_by_sample_indices") and hasattr(dataset, "num_samples"):
-            self._wrapped = EnsembleIndexedDataset(
+            self._wrapped = EnsembleOfflineDataset(
                 dataset,
                 member_names=member_names,
                 data_reuse=data_reuse,
@@ -91,7 +93,7 @@ class EnsembleDataset(keras.utils.PyDataset):
         else:
             raise TypeError(
                 "EnsembleDataset: dataset must be OnlineDataset-like (has `.simulator`) "
-                "or Offline/Disk-like (has `num_samples` and `get_batch_by_sample_indices`)."
+                "or OfflineDataset-like (has `num_samples` and `get_batch_by_sample_indices`)."
             )
 
     @property

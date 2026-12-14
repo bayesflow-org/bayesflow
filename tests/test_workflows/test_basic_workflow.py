@@ -104,6 +104,55 @@ def test_one_dimensional_coupling_flow():
     assert len(history.history["loss"]) == 1
 
 
+def _mapped_source(num_samples):
+    rng = np.random.default_rng(0)
+    data = {
+        "parameters": rng.normal(size=(num_samples, 2)).astype("float32"),
+        "observables": rng.normal(size=(num_samples, 3)).astype("float32"),
+    }
+    return bf.datasets.MappedSource(np.arange(num_samples), lambda i: {k: v[i] for k, v in data.items()})
+
+
+def _small_workflow():
+    return bf.BasicWorkflow(
+        inference_network=bf.networks.CouplingFlow(depth=1, subnet_kwargs=dict(widths=(8,))),
+        inference_variables="parameters",
+        inference_conditions="observables",
+    )
+
+
+def test_fit_offline_with_sources():
+    workflow = _small_workflow()
+
+    history = workflow.fit_offline(
+        _mapped_source(16), epochs=1, batch_size=4, validation_data=_mapped_source(8), verbose=0
+    )
+
+    assert "val_loss" in history.history
+
+
+def test_fit_disk_is_deprecated(tmp_path, monkeypatch):
+    for name in ["b.npy", "a.npy", "c.pkl"]:
+        (tmp_path / name).touch()
+
+    def load_fn(path):
+        return {}
+
+    calls = []
+    workflow = _small_workflow()
+    monkeypatch.setattr(workflow, "fit_offline", lambda data, **kwargs: calls.append((data, kwargs)))
+
+    with pytest.warns(DeprecationWarning, match="FileSource"):
+        workflow.fit_disk(tmp_path, pattern="*.npy", load_fn=load_fn, batch_size=4, epochs=3)
+
+    [(source, kwargs)] = calls
+    assert isinstance(source, bf.datasets.FileSource)
+    assert [os.path.basename(path) for path in source.files] == ["a.npy", "b.npy"]
+    assert source.load_fn is load_fn
+    assert kwargs["batch_size"] == 4
+    assert kwargs["epochs"] == 3
+
+
 def test_ancestral_sampling():
     """
     Hierarchical scenario:

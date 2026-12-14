@@ -1,3 +1,6 @@
+import functools
+import pickle
+
 import keras
 import numpy as np
 import pytest
@@ -25,18 +28,15 @@ def data_reuse(request):
     return request.param
 
 
-@pytest.fixture(params=["online_dataset", "offline_dataset", "ensemble_offline_dataset"])
-def any_dataset(request, online_dataset, offline_dataset, ensemble_offline_dataset):
+@pytest.fixture(
+    params=["online_dataset", "offline_dataset", "mapped_dataset", "file_dataset", "ensemble_offline_dataset"]
+)
+def any_dataset(request, online_dataset, offline_dataset, mapped_dataset, file_dataset, ensemble_offline_dataset):
     return request.getfixturevalue(request.param)
 
 
-@pytest.fixture(
-    params=[
-        "online_dataset",
-        "offline_dataset",
-    ]
-)  # TODO: cover "disk_dataset"
-def individual_dataset(request, online_dataset, offline_dataset):
+@pytest.fixture(params=["online_dataset", "offline_dataset", "mapped_dataset", "file_dataset"])
+def individual_dataset(request, online_dataset, offline_dataset, mapped_dataset, file_dataset):
     return request.getfixturevalue(request.param)
 
 
@@ -97,6 +97,30 @@ def ensemble_offline_dataset(simulator, batch_size, num_batches, workers, use_mu
 
 
 @pytest.fixture()
+def mapped_dataset(simulator, batch_size, num_batches, workers, use_multiprocessing):
+    from bayesflow.datasets import MappedSource, OfflineDataset
+
+    data = simulator.sample((batch_size * num_batches,))
+    source = MappedSource(np.arange(batch_size * num_batches), functools.partial(take_sample, data))
+    return OfflineDataset(
+        source, batch_size=batch_size, workers=workers, use_multiprocessing=use_multiprocessing, adapter=None
+    )
+
+
+@pytest.fixture()
+def file_dataset(tmp_path, simulator, batch_size, num_batches, workers, use_multiprocessing):
+    from bayesflow.datasets import FileSource, OfflineDataset
+
+    data = simulator.sample((batch_size * num_batches,))
+    for i in range(batch_size * num_batches):
+        with open(tmp_path / f"{i:03d}.pkl", "wb") as f:
+            pickle.dump(take_sample(data, i), f)
+    return OfflineDataset(
+        FileSource(tmp_path), batch_size=batch_size, workers=workers, use_multiprocessing=use_multiprocessing
+    )
+
+
+@pytest.fixture()
 def online_dataset(simulator, batch_size, num_batches, workers, use_multiprocessing):
     from bayesflow import OnlineDataset
 
@@ -111,6 +135,10 @@ def online_dataset(simulator, batch_size, num_batches, workers, use_multiprocess
 
 
 # these need to be global for pickle
+
+
+def take_sample(data, index):
+    return {key: value[index] for key, value in data.items()}
 
 
 class Simulator:

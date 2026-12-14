@@ -58,6 +58,7 @@ extensions = [
     "sphinx.ext.intersphinx",
     "sphinx_design",
     "sphinxcontrib.bibtex",
+    "sphinxcontrib.mermaid",
 ]
 
 if not current.startswith("v1."):
@@ -88,6 +89,8 @@ myst_enable_extensions = [
     "html_image",
 ]
 myst_url_schemes = ["http", "https", "mailto"]
+myst_fence_as_directive = ["mermaid"]
+mermaid_height = "auto"
 
 # Define shorthand for external links:
 extlinks = {

@@ -2,6 +2,7 @@ import pytest
 import os
 
 import keras
+import numpy as np
 
 import bayesflow as bf
 from tests.utils import assert_models_equal
@@ -128,3 +129,22 @@ def test_ensemble_workflow(tmp_path):
     batched_samples = loaded_estimator.sample(conditions=test_conditions, num_samples=3, batch_size=2)
     assert samples["parameters"].shape == (5, 3, 2)
     assert batched_samples["parameters"].shape == samples["parameters"].shape
+
+
+def test_ensemble_fit_offline_with_source():
+    rng = np.random.default_rng(0)
+    data = {
+        "parameters": rng.normal(size=(24, 2)).astype("float32"),
+        "observables": rng.normal(size=(24, 3)).astype("float32"),
+    }
+    source = bf.datasets.MappedSource(np.arange(24), lambda i: {k: v[i] for k, v in data.items()})
+    workflow = bf.EnsembleWorkflow(
+        inference_networks=bf.networks.CouplingFlow(depth=1, subnet_kwargs=dict(widths=(8,))),
+        ensemble_size=2,
+        inference_variables="parameters",
+        inference_conditions="observables",
+    )
+
+    history = workflow.fit_offline(source, epochs=1, batch_size=4, data_reuse=0.5, validation_data=data, verbose=0)
+
+    assert len(history.history["loss"]) == 1

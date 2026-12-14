@@ -1,19 +1,16 @@
 from collections.abc import Callable, Mapping, Sequence
 
 import os
-import pathlib as pl
+import warnings
 
 from bayesflow.adapters import Adapter
-from bayesflow.utils import pickle_load
 
-from .mapped_dataset import MappedDataset
+from .sources import FileSource
+from .offline_dataset import OfflineDataset
 
 
-class DiskDataset(MappedDataset):
-    """A dataset that loads one sample per file from a directory.
-
-    Files matching ``pattern`` are loaded in sorted order with ``load_fn``. Equivalent to a
-    :class:`MappedDataset` with the file paths as indices and ``load_fn`` as ``map_fn``.
+class DiskDataset(OfflineDataset):
+    """Deprecated. Use ``OfflineDataset(FileSource(root, pattern, load_fn), batch_size, adapter)``.
 
     Parameters
     ----------
@@ -27,12 +24,11 @@ class DiskDataset(MappedDataset):
         Function that loads one file and returns a sample dict.
         Defaults to :func:`~bayesflow.utils.pickle_load`.
     adapter : Adapter or None
-        Optional adapter to transform the batch.
+        Adapter applied to every batch.
     augmentations : Callable or Mapping[str, Callable] or Sequence[Callable], optional
-        Stochastic transforms applied to each batch before the adapter, typically used
-        only during training.
+        Stochastic transforms applied to each batch before the adapter.
     shuffle : bool, optional
-        Whether to shuffle at initialisation and after each epoch. Default ``True``.
+        Whether to shuffle at initialization and after each epoch. Default is ``True``.
     drop_last : bool, optional
         Whether to drop the last batch if it contains fewer than ``batch_size`` samples.
         Default is ``False``.
@@ -53,13 +49,13 @@ class DiskDataset(MappedDataset):
         drop_last: bool = False,
         **kwargs,
     ):
-        self.root = pl.Path(root)
-        self.load_fn = load_fn or pickle_load
-        files = sorted(map(str, self.root.glob(pattern)))
-
+        warnings.warn(
+            "DiskDataset is deprecated. Use OfflineDataset(FileSource(root, pattern, load_fn), ...) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         super().__init__(
-            indices=files,
-            map_fn=self.load_fn,
+            FileSource(root, pattern=pattern, load_fn=load_fn),
             batch_size=batch_size,
             adapter=adapter,
             augmentations=augmentations,
@@ -70,5 +66,5 @@ class DiskDataset(MappedDataset):
 
     @property
     def files(self) -> list[str]:
-        """List of file paths in the dataset."""
-        return self._index_pool
+        """Paths of the sample files, in sorted order."""
+        return self.source.files

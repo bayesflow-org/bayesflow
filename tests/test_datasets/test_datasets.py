@@ -1,3 +1,4 @@
+import os
 import pytest
 import numpy as np
 import keras
@@ -145,6 +146,108 @@ def test_drop_last(simulator, drop_last, num_batches, last_batch_size):
     assert keras.ops.shape(dataset[-1]["x"])[0] == last_batch_size
 
 
+def test_offline_dataset_reshuffles_each_epoch():
+    from bayesflow import OfflineDataset
+
+    data = {"x": np.arange(32, dtype="float32")[:, None]}
+
+    def epoch(dataset):
+        return np.concatenate([dataset[i]["x"][:, 0] for i in range(len(dataset))])
+
+    dataset = OfflineDataset(data, batch_size=8)
+    first = epoch(dataset)
+    dataset.on_epoch_end()
+    second = epoch(dataset)
+
+    np.testing.assert_array_equal(np.sort(first), data["x"][:, 0])
+    np.testing.assert_array_equal(np.sort(second), data["x"][:, 0])
+    assert not np.array_equal(first, second)
+
+    dataset = OfflineDataset(data, batch_size=8, shuffle=False)
+    dataset.on_epoch_end()
+    np.testing.assert_array_equal(epoch(dataset), data["x"][:, 0])
+
+
+def test_offline_dataset_num_samples_with_non_array_values():
+    from bayesflow import OfflineDataset
+
+    data = {"x": np.arange(10, dtype="float32"), "label": "shared"}
+    dataset = OfflineDataset(data, batch_size=4, num_samples=10, shuffle=False)
+
+    assert len(dataset) == 3
+    np.testing.assert_array_equal(dataset[0]["x"], [0, 1, 2, 3])
+    np.testing.assert_array_equal(dataset[-1]["x"], [8, 9])
+    assert dataset[0]["label"] == "shared"
+
+
+def test_memory_source_slices_tensors():
+    from bayesflow.datasets import MemorySource
+
+    x = np.arange(20, dtype="float32").reshape(10, 2)
+    source = MemorySource({"array": x, "tensor": keras.ops.convert_to_tensor(x)})
+
+    batch = source.get_batch(np.array([3, 0, 7]))
+    np.testing.assert_array_equal(batch["array"], x[[3, 0, 7]])
+    np.testing.assert_array_equal(keras.ops.convert_to_numpy(batch["tensor"]), x[[3, 0, 7]])
+
+
+def test_mapped_source_maps_pool_entries_in_order():
+    from bayesflow.datasets import MappedSource, OfflineDataset
+
+    pool = [(i, 2 * i) for i in range(10)]
+    source = MappedSource(pool, lambda index: {"x": np.array(index, dtype="float32")})
+    dataset = OfflineDataset(source, batch_size=4, shuffle=False)
+
+    assert len(source) == 10
+    assert len(dataset) == 3
+    np.testing.assert_array_equal(dataset[0]["x"], np.array(pool[:4], dtype="float32"))
+    np.testing.assert_array_equal(dataset[-1]["x"], np.array(pool[8:], dtype="float32"))
+
+
+def test_file_source_sorts_files(tmp_path):
+    from bayesflow.datasets import FileSource
+
+    for i in reversed(range(5)):
+        with open(tmp_path / f"{i}.pkl", "wb") as f:
+            pickle.dump({"x": np.full(2, i, dtype="float32")}, f)
+    (tmp_path / "ignored.txt").write_text("")
+
+    source = FileSource(tmp_path)
+
+    assert [os.path.basename(p) for p in source.files] == [f"{i}.pkl" for i in range(5)]
+    np.testing.assert_array_equal(source.get_batch(np.array([4, 1]))["x"][:, 0], [4, 1])
+
+
+def test_offline_dataset_rejects_invalid_data():
+    from bayesflow import OfflineDataset
+    from bayesflow.datasets import MappedSource
+
+    source = MappedSource(np.arange(4), lambda i: {"x": np.zeros(2)})
+    with pytest.raises(ValueError, match="num_samples"):
+        OfflineDataset(source, batch_size=2, num_samples=4)
+
+    dataset = OfflineDataset(source, batch_size=2)
+    with pytest.raises(TypeError, match="Source"):
+        OfflineDataset(dataset, batch_size=2)
+
+
+def test_disk_dataset_is_deprecated(tmp_path):
+    from bayesflow import DiskDataset, OfflineDataset
+    from bayesflow.datasets import FileSource
+
+    for i in range(6):
+        with open(tmp_path / f"{i}.pkl", "wb") as f:
+            pickle.dump({"x": np.full(2, i, dtype="float32")}, f)
+
+    with pytest.warns(DeprecationWarning, match="FileSource"):
+        dataset = DiskDataset(tmp_path, batch_size=4, adapter=None, shuffle=False)
+
+    expected = OfflineDataset(FileSource(tmp_path), batch_size=4, shuffle=False)
+    assert isinstance(dataset, OfflineDataset)
+    assert dataset.files == expected.source.files
+    np.testing.assert_array_equal(dataset[0]["x"], expected[0]["x"])
+
+
 @pytest.mark.parametrize("drop_last", [True, False])
 def test_ensemble_drop_last(simulator, member_names, drop_last):
     from bayesflow import OfflineDataset, EnsembleDataset
@@ -161,3 +264,14 @@ def test_ensemble_drop_last(simulator, member_names, drop_last):
     ensemble_dataset = EnsembleDataset(dataset, member_names=member_names, data_reuse=1.0, drop_last=not drop_last)
     assert ensemble_dataset._wrapped.drop_last is (not drop_last)
     assert len(ensemble_dataset) == (8 if drop_last else 7)
+
+
+def test_ensemble_indexed_dataset_is_deprecated(member_names):
+    from bayesflow import OfflineDataset
+    from bayesflow.datasets import EnsembleIndexedDataset, EnsembleOfflineDataset
+
+    offline_dataset = OfflineDataset({"x": np.zeros((12, 2))}, batch_size=4)
+    with pytest.warns(DeprecationWarning, match="EnsembleOfflineDataset"):
+        dataset = EnsembleIndexedDataset(offline_dataset, member_names=member_names)
+
+    assert isinstance(dataset, EnsembleOfflineDataset)

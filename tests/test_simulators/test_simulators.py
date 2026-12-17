@@ -248,23 +248,23 @@ def test_cost_aware_proposal_sample(batch_size):
         return np.random.uniform(0, 1, size=1)
 
     # Cost model: cost increases with theta. Lower theta = cheaper.
-    def cost_model(theta):
+    # Receives the whole samples dict or array; here only the parameters matter.
+    def cost_model(samples):
+        theta = samples["parameters"] if isinstance(samples, dict) else samples
         return theta.flatten()
 
-    sim = CostAwareProposal(prior=prior, cost_model=cost_model, gmin=0.1)
-
-    # Test cost_aware=False: should return samples directly from prior
-    samples_no_cost = sim.sample(batch_size, cost_aware=False)
-    assert "parameters" in samples_no_cost
-    assert samples_no_cost["parameters"].shape == (batch_size, 1)
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=1.0, gmin=0.1)
 
     # Test cost_aware=True: should return samples and k
-    samples_cost = sim.sample(batch_size, k=1.0, cost_aware=True)
-    assert "parameters" in samples_cost
+    samples_cost = sim.sample(batch_size, cost_aware=True)
     assert "k" in samples_cost
-    assert samples_cost["parameters"].shape == (batch_size, 1)
     assert samples_cost["k"].shape == (batch_size,)
     np.testing.assert_array_equal(samples_cost["k"], np.ones(batch_size))
+
+    assert "sample_weight" in samples_cost
+    assert samples_cost["sample_weight"].shape == (batch_size,)
+    # weights are normalized by the mean (per-k scale ~1), not the sum
+    np.testing.assert_allclose(np.mean(samples_cost["sample_weight"]), 1.0)
 
     metrics = sim.compute_metrics(samples_cost)
     assert "ess" in metrics
@@ -274,27 +274,54 @@ def test_cost_aware_proposal_sample(batch_size):
 
     weights = sim.compute_weights(samples_cost)
     assert weights.shape == (batch_size,)
-    np.testing.assert_allclose(np.sum(weights), 1.0)
+    np.testing.assert_allclose(np.mean(weights), 1.0)
 
 
 def test_cost_aware_proposal_multiple_k(batch_size):
     def prior():
         return np.random.uniform(0, 1, size=1)
 
-    def cost_model(theta):
+    def cost_model(samples):
+        theta = samples["parameters"] if isinstance(samples, dict) else samples
         return theta.flatten()
 
-    sim = CostAwareProposal(prior=prior, cost_model=cost_model)
     k_vals = [0.5, 1.5]
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=k_vals)
 
-    samples = sim.sample(batch_size, k=k_vals, cost_aware=True)
+    samples = sim.sample(batch_size, cost_aware=True)
 
-    assert "parameters" in samples
     assert "k" in samples
-    assert samples["parameters"].shape == (batch_size, 1)
     assert samples["k"].shape == (batch_size,)
 
     # Check if both k values are present (roughly equal split)
     unique_ks, counts = np.unique(samples["k"], return_counts=True)
     assert set(unique_ks) == set(k_vals)
     assert np.abs(counts[0] - counts[1]) <= 1
+
+
+def test_cost_aware_proposal_dict_prior(batch_size):
+    # A prior that returns a dict of parameter values instead of an array.
+    def prior():
+        return dict(a=np.random.uniform(0, 1), b=np.random.uniform(0, 1))
+
+    def cost_model(samples):
+        return np.asarray(samples["b"])
+
+    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=1.0, gmin=0.1)
+
+    # sample_prior stacks dict draws into columns in key insertion order.
+    plain = sim.sample_prior(batch_size)
+    assert plain["parameters"].shape == (batch_size, 2)
+
+    samples = sim.sample(batch_size, cost_aware=True)
+    # output keys match the prior's keys
+    assert samples["a"].shape == (batch_size,)
+    assert samples["b"].shape == (batch_size,)
+    assert samples["k"].shape == (batch_size,)
+    
+    # weights are normalized by the mean (per-k scale ~1), not the sum
+    np.testing.assert_allclose(np.mean(samples["sample_weight"]), 1.0)
+
+    metrics = sim.compute_metrics(samples)
+    assert metrics["ess"] >= 0
+    assert metrics["cg"] >= 0

@@ -8,6 +8,8 @@ import keras
 
 from bayesflow.adapters import Adapter
 from bayesflow.datasets import OnlineDataset
+from bayesflow.losses import AuxiliaryLoss
+from bayesflow.losses.auxiliary_loss import check_stateless, validate_auxiliary_losses
 from bayesflow.masking import MaskHandler, MaskName
 from bayesflow.simulators import Simulator
 from bayesflow.types import Tensor
@@ -19,6 +21,20 @@ from .backend_estimators import BackendEstimator
 
 class Estimator(BackendEstimator):
     """Base class for all BayesFlow estimators."""
+
+    #: Whether :meth:`compute_metrics` evaluates auxiliary losses passed to :meth:`compile`.
+    #: Subclasses that override :meth:`compute_metrics` without evaluating them must set this to ``False``.
+    supports_auxiliary_losses: bool = False
+
+    @property
+    def auxiliary_losses(self) -> list:
+        """Auxiliary losses attached with :meth:`compile`."""
+        return list(getattr(self, "_auxiliary_losses", []))
+
+    def _build_auxiliary_losses(self, losses: Sequence[AuxiliaryLoss]) -> None:
+        for loss in losses:
+            loss.build(self._auxiliary_loss_shapes)
+            check_stateless(loss)
 
     def _with_layer_losses(self, loss: Tensor) -> dict[str, Tensor]:
         """Combine loss with the losses registered by the sublayers."""
@@ -77,6 +93,9 @@ class Estimator(BackendEstimator):
             enriched_shapes["_summary_outputs"] = summary_outputs_shape
 
         self._build_inference_network(enriched_shapes)
+
+        self._auxiliary_loss_shapes = enriched_shapes
+        self._build_auxiliary_losses(self.auxiliary_losses)
 
         self.built = True
 
@@ -438,6 +457,7 @@ class Estimator(BackendEstimator):
         *args,
         inference_metrics: Any | None = None,
         summary_metrics: Any | None = None,
+        auxiliary_losses: Sequence[AuxiliaryLoss] | None = None,
         **kwargs,
     ):
         """
@@ -451,9 +471,22 @@ class Estimator(BackendEstimator):
             Metric(s) to set on the inference_network.
         summary_metrics : keras.Metric or Sequence[keras.Metric], optional
             Metric(s) to set on the summary_network (if present).
+        auxiliary_losses : Sequence[AuxiliaryLoss], optional
+            Losses added to the training objective, see :mod:`bayesflow.losses`. They are also part of the
+            validation loss.
+            Replaces previously attached losses; ``None`` keeps them, ``[]`` removes them.
         *args, **kwargs
             Additional arguments passed to the parent compile method.
         """
+        if auxiliary_losses is not None:
+            auxiliary_losses = validate_auxiliary_losses(auxiliary_losses)
+            if auxiliary_losses and not self.supports_auxiliary_losses:
+                raise ValueError(f"{type(self).__name__} does not support auxiliary losses.")
+
+            if self.built:
+                self._build_auxiliary_losses(auxiliary_losses)
+            self._auxiliary_losses = auxiliary_losses
+
         if inference_metrics:
             self.inference_network._metrics = inference_metrics
 
@@ -579,6 +612,9 @@ class Estimator(BackendEstimator):
 
         if hasattr(self, "summary_network") and self.summary_network is not None:
             config["summary_metrics"] = self.summary_network._metrics
+
+        if self.auxiliary_losses:
+            config["auxiliary_losses"] = self.auxiliary_losses
 
         return base_config | serialize(config)
 

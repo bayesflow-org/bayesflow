@@ -134,7 +134,7 @@ class BasicEstimator(Estimator):
         summary_kwargs = MaskHandler.collect_summary_masks(masks)
         inference_kwargs = self._prepare_inference_kwargs(MaskHandler.collect_inference_masks(masks), adapted=kwargs)
 
-        resolved_conditions, summary_metrics = self._standardize_and_resolve(
+        resolved_conditions, _, summary_metrics = self._standardize_and_resolve(
             inference_conditions, summary_variables, stage=stage, purpose="metrics", **summary_kwargs
         )
         inference_metrics = self.inference_network.compute_metrics(
@@ -366,7 +366,7 @@ class BasicEstimator(Estimator):
 
         summary_kwargs = MaskHandler.collect_summary_masks(adapted)
 
-        resolved_conditions, _ = self._standardize_and_resolve(
+        resolved_conditions, _, _ = self._standardize_and_resolve(
             adapted.get("inference_conditions"),
             adapted.get("summary_variables"),
             stage="inference",

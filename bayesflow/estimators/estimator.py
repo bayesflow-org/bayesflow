@@ -168,7 +168,7 @@ class Estimator(BackendEstimator):
         else:
             return None, {}, None
 
-        resolved_conditions, summary_outputs = self._standardize_and_resolve(
+        resolved_conditions, summary_outputs, _ = self._standardize_and_resolve(
             inference_conditions=adapted.get("inference_conditions"),
             summary_variables=adapted.get("summary_variables"),
             summary_outputs=summary_outputs,
@@ -293,9 +293,10 @@ class Estimator(BackendEstimator):
         -------
         resolved_conditions : Tensor or None
             Standardized inference conditions concatenated with summary outputs.
-        summary_outputs : Tensor, dict, or None
-            For ``purpose="call"``: summary network output tensor or ``None``.
-            For ``purpose="metrics"``: dict of summary metrics.
+        summary_outputs : Tensor or None
+            Summary network outputs, or ``None`` without a summary network.
+        summary_metrics : dict[str, Tensor]
+            Summary network metrics. Empty for ``purpose="call"`` or without a summary network.
         """
         inference_conditions = self.standardizer.maybe_standardize(
             inference_conditions, key="inference_conditions", stage=stage
@@ -303,7 +304,7 @@ class Estimator(BackendEstimator):
         summary_variables = self.standardizer.maybe_standardize(
             summary_variables, key="summary_variables", stage=stage, mask=summary_kwargs.get(MaskName.MASK)
         )
-        resolved_conditions, summary_outputs = self.condition_builder.resolve(
+        return self.condition_builder.resolve(
             summary_network=self.summary_network,
             inference_conditions=inference_conditions,
             summary_variables=summary_variables,
@@ -313,7 +314,6 @@ class Estimator(BackendEstimator):
             purpose=purpose,
             **summary_kwargs,
         )
-        return resolved_conditions, summary_outputs
 
     @classmethod
     def build_adapter(

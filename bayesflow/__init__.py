@@ -107,6 +107,7 @@ from . import (
     distributions,
     estimators,
     experimental,
+    losses,
     masking,
     networks,
     approximators,

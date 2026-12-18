@@ -1,6 +1,5 @@
 import keras.ops as ops
 
-from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable
 from bayesflow.types import Tensor
 
@@ -29,4 +28,4 @@ class Sqrt(ElementwiseTransform):
         ldj = -0.5 * ops.log(data) - ops.log(ops.convert_to_tensor(2.0, dtype=data.dtype))
         if inverse:
             ldj = -ldj
-        return sum_except_batch(ldj)
+        return ldj

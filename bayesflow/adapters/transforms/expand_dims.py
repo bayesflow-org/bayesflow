@@ -57,3 +57,9 @@ class ExpandDims(ElementwiseTransform):
 
     def inverse(self, data: Tensor, **kwargs) -> Tensor:
         return ops.squeeze(data, axis=self.axis)
+
+    def rearrange_log_det_jac(self, log_det_jac: Tensor, inverse: bool = False) -> Tensor:
+        if inverse:
+            return self.inverse(log_det_jac)
+
+        return self.forward(log_det_jac)

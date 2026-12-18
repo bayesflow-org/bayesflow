@@ -35,3 +35,7 @@ class ElementwiseTransform:
 
     def log_det_jac(self, data: Tensor, inverse: bool = False, **kwargs) -> Union[Tensor, None]:
         return None
+
+    def rearrange_log_det_jac(self, log_det_jac: Tensor, inverse: bool = False) -> Tensor:
+        """Rearrange the log-determinant of the Jacobian of earlier transforms like the data."""
+        return log_det_jac

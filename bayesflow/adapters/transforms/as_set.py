@@ -45,5 +45,11 @@ class AsSet(ElementwiseTransform):
 
         return data
 
+    def rearrange_log_det_jac(self, log_det_jac: Tensor, inverse: bool = False) -> Tensor:
+        if inverse:
+            return self.inverse(log_det_jac)
+
+        return self.forward(log_det_jac)
+
     def get_config(self) -> dict:
         return {}

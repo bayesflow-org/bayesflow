@@ -1,6 +1,5 @@
 import keras.ops as ops
 
-from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
 
@@ -62,10 +61,10 @@ class Standardize(ElementwiseTransform):
 
     def log_det_jac(self, data: Tensor, inverse: bool = False, **kwargs) -> Tensor:
         _, std = self._mean_std(data)
-        # Unlike forward/inverse, the Jacobian reduction must account for
-        # every transformed element, so expand the broadcast here.
+        # Unlike forward/inverse, the Jacobian needs one value per
+        # transformed element, so expand the broadcast here.
         std = ops.broadcast_to(std, ops.shape(data))
         ldj = -ops.log(ops.abs(std))
         if inverse:
             ldj = -ldj
-        return sum_except_batch(ldj)
+        return ldj

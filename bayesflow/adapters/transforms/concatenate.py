@@ -127,6 +127,7 @@ class Concatenate(Transform):
         *,
         strict: bool = False,
         inverse: bool = False,
+        reduce: bool = True,
         **kwargs,
     ) -> dict[str, Tensor]:
         # copy to avoid side effects
@@ -141,15 +142,15 @@ class Concatenate(Transform):
 
             return log_det_jac
 
-        required_keys = set(self.keys)
-        available_keys = set(log_det_jac.keys())
-        common_keys = available_keys & required_keys
+        parts = {key: log_det_jac.pop(key) for key in self.keys if key in log_det_jac}
 
-        if len(common_keys) == 0:
+        if not parts:
             return log_det_jac
 
-        parts = [log_det_jac.pop(key) for key in common_keys]
-
-        log_det_jac[self.into] = sum(parts)
+        if reduce:
+            log_det_jac[self.into] = sum(parts.values())
+        elif all(key in data for key in self.keys):
+            contributions = [parts[key] if key in parts else ops.zeros(ops.shape(data[key])) for key in self.keys]
+            log_det_jac[self.into] = ops.concatenate(contributions, axis=self.axis)
 
         return log_det_jac

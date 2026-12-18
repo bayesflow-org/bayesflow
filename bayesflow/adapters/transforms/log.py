@@ -45,4 +45,4 @@ class Log(ElementwiseTransform):
             ldj = -ops.log(data)
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return ldj

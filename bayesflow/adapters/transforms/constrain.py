@@ -205,4 +205,4 @@ class Constrain(ElementwiseTransform):
         ldj = self.ldj(data)
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return ldj

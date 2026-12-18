@@ -28,4 +28,4 @@ class Sqrt(ElementwiseTransform):
         ldj = -0.5 * ops.log(data) - ops.log(ops.convert_to_tensor(2.0, dtype=data.dtype))
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return ldj

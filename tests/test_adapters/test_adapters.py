@@ -32,6 +32,30 @@ def test_has_permutation_jacobian_property():
     assert FilterTransform(transform_constructor=Log).has_permutation_jacobian is False
 
 
+def test_has_elementwise_jacobian_property():
+    from bayesflow.adapters.transforms import (
+        AsCorrelationMatrix,
+        AsCovarianceMatrix,
+        AsSimplex,
+        Concatenate,
+        ElementwiseTransform,
+        FilterTransform,
+        Log,
+        MapTransform,
+        Standardize,
+    )
+
+    assert ElementwiseTransform.has_elementwise_jacobian is True
+    assert Concatenate.has_elementwise_jacobian is True
+    assert AsSimplex.has_elementwise_jacobian is False
+    assert AsCovarianceMatrix.has_elementwise_jacobian is False
+    assert AsCorrelationMatrix.has_elementwise_jacobian is False
+    assert not issubclass(AsSimplex, ElementwiseTransform)
+    assert FilterTransform(transform_constructor=Standardize).has_elementwise_jacobian is True
+    assert MapTransform({"a": Log(), "b": Log()}).has_elementwise_jacobian is True
+    assert MapTransform({"a": Log(), "b": AsSimplex()}).has_elementwise_jacobian is False
+
+
 def test_jit_compile_is_lazy_directional_and_picklable(monkeypatch):
     adapter_module = importlib.import_module("bayesflow.adapters.adapter")
     events = []
@@ -578,3 +602,103 @@ def test_random_subsample_fraction_via_adapter():
     adapter = bf.Adapter().random_subsample("x", sample_size=0.5, axis=0)
     out = adapter({"x": np.arange(10, dtype="float32")})
     assert out["x"].shape == (5,)
+
+
+def test_elementwise_log_det_jac_follows_concatenation():
+    a = np.asarray([[0.5, 2.0], [1.5, 0.25]], dtype=np.float32)
+    b = np.asarray([[3, 4], [5, 6]], dtype=np.int32)
+    c = np.asarray([[2.0], [8.0]], dtype=np.float32)
+    data = {"a": a, "b": b, "c": c}
+    adapter = bf.Adapter().sqrt("c").log("a").concatenate(["b", "a", "c"], into="inference_variables")
+    adapter(data)
+
+    _, log_det_jac = adapter(data, log_det_jac=True, reduce_log_det_jac=False)
+    _, reduced = adapter(data, log_det_jac=True)
+
+    zeros = np.zeros((2, 2), dtype=np.float32)
+    expected = np.concatenate([zeros, -np.log(a), -0.5 * np.log(c) - np.log(np.float32(2.0))], axis=-1)
+    assert_allclose(log_det_jac["inference_variables"], expected)
+    assert_allclose(reduced["inference_variables"], np.sum(expected, axis=-1))
+
+    _, partial = adapter({"b": b, "c": c}, strict=False, log_det_jac=True, reduce_log_det_jac=False)
+    assert "inference_variables" not in partial
+
+
+def test_elementwise_log_det_jac_follows_concatenation_axis():
+    a = np.random.uniform(0.5, 2.0, size=(2, 2, 3)).astype(np.float32)
+    b = np.random.uniform(0.5, 2.0, size=(2, 2, 3)).astype(np.float32)
+    adapter = bf.Adapter().log("a").concatenate(["a", "b"], into="x", axis=1)
+    adapter({"a": a, "b": b})
+
+    _, log_det_jac = adapter({"a": a, "b": b}, log_det_jac=True, reduce_log_det_jac=False)
+
+    assert_allclose(log_det_jac["x"], np.concatenate([-np.log(a), np.zeros_like(b)], axis=1))
+
+
+def test_elementwise_log_det_jac_follows_expand_dims_and_squeeze():
+    x = np.random.uniform(0.5, 2.0, size=(2, 3)).astype(np.float32)
+    adapter = (
+        bf.Adapter()
+        .to_array()
+        .log("x")
+        .expand_dims("x", axis=-1)
+        .standardize("x", mean=0.0, std=2.0)
+        .squeeze("x", axis=-1)
+        .scale("x", by=3.0)
+    )
+
+    transformed, forward = adapter({"x": x}, log_det_jac=True, reduce_log_det_jac=False)
+    _, inverse = adapter(transformed, inverse=True, log_det_jac=True, reduce_log_det_jac=False)
+
+    expected = -np.log(x) - np.log(np.float32(2.0)) + np.log(np.float32(3.0))
+    assert_allclose(forward["x"], expected)
+    assert_allclose(inverse["x"], -expected)
+
+
+@pytest.mark.parametrize("method", ["as_set", "as_time_series"])
+def test_elementwise_log_det_jac_follows_set_and_time_series_shapes(method):
+    x = np.random.uniform(0.5, 2.0, size=(2, 5)).astype(np.float32)
+    adapter = getattr(bf.Adapter().log("x"), method)("x").scale("x", by=2.0)
+
+    transformed, forward = adapter({"x": x}, log_det_jac=True, reduce_log_det_jac=False)
+    _, inverse = adapter(transformed, inverse=True, log_det_jac=True, reduce_log_det_jac=False)
+
+    expected = -np.log(x) + np.log(np.float32(2.0))
+    assert_allclose(forward["x"], expected[..., None])
+    assert_allclose(inverse["x"], -expected)
+
+
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_coupled_log_det_jac_is_only_summed(batch_size):
+    from bayesflow.adapters.transforms import AsSimplex, FilterTransform
+
+    w = np.random.dirichlet(np.ones(3), size=batch_size).astype(np.float32)
+    s = np.random.uniform(0.5, 2.0, size=(batch_size, 2)).astype(np.float32)
+    data = {"w": w, "s": s}
+    adapter = bf.Adapter().as_simplex("w").log("s").concatenate(["w", "s"], into="inference_variables")
+    adapter(data)
+
+    _, reduced = adapter(data, log_det_jac=True)
+    _, simplex_only = bf.Adapter().as_simplex("w")({"w": w}, log_det_jac=True)
+
+    expected = keras.ops.convert_to_numpy(simplex_only["w"]) - np.sum(np.log(s), axis=-1)
+    assert_allclose(reduced["inference_variables"], expected)
+
+    with pytest.raises(ValueError, match="AsSimplex"):
+        adapter(data, log_det_jac=True, reduce_log_det_jac=False)
+
+    filtered = bf.Adapter([FilterTransform(include="w", transform_constructor=AsSimplex)])
+    assert_allclose(filtered(filtered({"w": w}), inverse=True)["w"], w)
+    with pytest.raises(ValueError, match="AsSimplex"):
+        filtered({"w": w}, log_det_jac=True, reduce_log_det_jac=False)
+
+
+def test_filter_transform_log_det_jac_uses_predicate_direction():
+    x = np.asarray([[1.0, 2.0, 3.0]], dtype=np.float32)
+    adapter = bf.Adapter().standardize(predicate=lambda key, value, inverse: inverse, mean=0.0, std=2.0)
+
+    _, forward = adapter({"x": x}, log_det_jac=True)
+    _, inverse = adapter({"x": x}, inverse=True, log_det_jac=True)
+
+    assert forward == {}
+    assert_allclose(inverse["x"], np.asarray([3 * np.log(2.0)], dtype=np.float32))

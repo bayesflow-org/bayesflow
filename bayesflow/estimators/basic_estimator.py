@@ -9,7 +9,7 @@ from bayesflow.adapters import Adapter
 from bayesflow.networks import InferenceNetwork, SummaryNetwork
 from bayesflow.masking import MaskHandler, MaskName
 from bayesflow.types import Tensor
-from bayesflow.utils import split_arrays
+from bayesflow.utils import split_arrays, sum_except_batch
 from bayesflow.utils.keras_utils import resolve_seed
 from bayesflow.utils.serialization import serialize, serializable
 
@@ -361,7 +361,10 @@ class BasicEstimator(Estimator):
         # NOTE: We cannot use _prepare_conditions here because we need
         # log_det_jac from the adapter call (log_det_jac=True), which
         # _prepare_conditions does not support.
-        adapted, log_det_jac = self.adapter(data, strict=False, log_det_jac=True, stage="inference")
+        elementwise = all(transform.has_elementwise_jacobian for transform in self.adapter.transforms)
+        adapted, log_det_jac = self.adapter(
+            data, strict=False, log_det_jac=True, reduce_log_det_jac=not elementwise, stage="inference"
+        )
         inference_kwargs = self._prepare_inference_kwargs(kwargs, adapted=adapted)
 
         summary_kwargs = MaskHandler.collect_summary_masks(adapted)
@@ -383,6 +386,12 @@ class BasicEstimator(Estimator):
             )
             log_det_jac_mask = inference_masks.fixed_target_mask
 
+        if log_det_jac_mask is not None and not elementwise:
+            raise ValueError(
+                "Target masks are not supported with adapter transforms that couple values, "
+                "such as as_simplex, as_covariance_matrix or as_correlation_matrix."
+            )
+
         inference_variables, log_det_jac_std = self.standardizer.maybe_standardize(
             adapted.get("inference_variables"),
             key="inference_variables",
@@ -392,7 +401,7 @@ class BasicEstimator(Estimator):
         )
 
         log_det_jac = log_det_jac.get("inference_variables", 0.0)
-        log_det_jac += log_det_jac_std
+        log_det_jac = sum_except_batch(MaskHandler.maybe_apply(log_det_jac, log_det_jac_mask)) + log_det_jac_std
 
         log_prob = self.inference_network.log_prob(
             inference_variables,

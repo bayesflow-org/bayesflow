@@ -1,5 +1,6 @@
 import keras.ops as ops
 
+from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
 
@@ -28,4 +29,4 @@ class Scale(ElementwiseTransform):
         ldj = ops.broadcast_to(ldj, ops.shape(data))
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return sum_except_batch(ldj)

@@ -1,7 +1,5 @@
 from typing import ClassVar, Union
 
-import keras.ops as ops
-
 from bayesflow.utils.serialization import serializable, deserialize
 from bayesflow.types import Tensor
 
@@ -34,9 +32,3 @@ class ElementwiseTransform:
 
     def log_det_jac(self, data: Tensor, inverse: bool = False, **kwargs) -> Union[Tensor, None]:
         return None
-
-    @staticmethod
-    def _sum_except_batch(data: Tensor) -> Tensor:
-        b = ops.shape(data)[0]
-        data = ops.reshape(data, (b, -1))
-        return ops.sum(data, axis=1)

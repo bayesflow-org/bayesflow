@@ -1,5 +1,6 @@
 import keras.ops as ops
 
+from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
 
@@ -67,4 +68,4 @@ class Standardize(ElementwiseTransform):
         ldj = -ops.log(ops.abs(std))
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return sum_except_batch(ldj)

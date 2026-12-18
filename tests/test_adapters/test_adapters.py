@@ -32,6 +32,30 @@ def test_has_permutation_jacobian_property():
     assert FilterTransform(transform_constructor=Log).has_permutation_jacobian is False
 
 
+def test_has_elementwise_jacobian_property():
+    from bayesflow.adapters.transforms import (
+        AsCorrelationMatrix,
+        AsCovarianceMatrix,
+        AsSimplex,
+        Concatenate,
+        ElementwiseTransform,
+        FilterTransform,
+        Log,
+        MapTransform,
+        Standardize,
+    )
+
+    assert ElementwiseTransform.has_elementwise_jacobian is True
+    assert Concatenate.has_elementwise_jacobian is True
+    assert AsSimplex.has_elementwise_jacobian is False
+    assert AsCovarianceMatrix.has_elementwise_jacobian is False
+    assert AsCorrelationMatrix.has_elementwise_jacobian is False
+    assert not issubclass(AsSimplex, ElementwiseTransform)
+    assert FilterTransform(transform_constructor=Standardize).has_elementwise_jacobian is True
+    assert MapTransform({"a": Log(), "b": Log()}).has_elementwise_jacobian is True
+    assert MapTransform({"a": Log(), "b": AsSimplex()}).has_elementwise_jacobian is False
+
+
 def test_jit_compile_is_lazy_directional_and_picklable(monkeypatch):
     adapter_module = importlib.import_module("bayesflow.adapters.adapter")
     events = []

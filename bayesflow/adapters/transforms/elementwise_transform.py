@@ -11,6 +11,9 @@ class ElementwiseTransform:
     #: Whether the transform only moves values around, i.e., has a permutation Jacobian.
     has_permutation_jacobian: ClassVar[bool] = False
 
+    #: Whether ``log_det_jac`` returns one value per element of the data.
+    has_elementwise_jacobian: ClassVar[bool] = True
+
     def __call__(self, data: Tensor, inverse: bool = False, **kwargs) -> Tensor:
         if inverse:
             return self.inverse(data, **kwargs)

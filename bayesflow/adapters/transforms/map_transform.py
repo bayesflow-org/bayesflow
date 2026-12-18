@@ -1,6 +1,7 @@
 from bayesflow.types import Tensor
 from bayesflow.utils.serialization import serializable, serialize
 
+from .coupled_transform import CoupledTransform
 from .elementwise_transform import ElementwiseTransform
 from .transform import Transform
 
@@ -13,12 +14,16 @@ class MapTransform(Transform):
 
     Parameters
     ----------
-    transform_map : dict[str, ElementwiseTransform]
+    transform_map : dict[str, ElementwiseTransform | CoupledTransform]
         Dictionary with variable names as keys and corresponding transforms as values.
     """
 
-    def __init__(self, transform_map: dict[str, ElementwiseTransform]):
+    def __init__(self, transform_map: dict[str, ElementwiseTransform | CoupledTransform]):
         self.transform_map = transform_map
+
+    @property
+    def has_elementwise_jacobian(self) -> bool:
+        return all(transform.has_elementwise_jacobian for transform in self.transform_map.values())
 
     def __repr__(self):
         # if the transform map values are all the same type, use that type name

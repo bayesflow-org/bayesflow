@@ -53,6 +53,10 @@ class FilterTransform(Transform):
     def has_permutation_jacobian(self) -> bool:
         return self.transform_constructor.has_permutation_jacobian
 
+    @property
+    def has_elementwise_jacobian(self) -> bool:
+        return self.transform_constructor.has_elementwise_jacobian
+
     def __repr__(self):
         if e := self.extra_repr():
             return f"{self.transform_constructor.__name__}({e})"

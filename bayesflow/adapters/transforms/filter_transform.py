@@ -186,7 +186,7 @@ class FilterTransform(Transform):
                 raise KeyError(f"Missing keys from include list: {missing_keys!r}")
 
         for key, value in data.items():
-            if not self._should_transform(key, value, inverse=False):
+            if not self._should_transform(key, value, inverse=inverse):
                 continue
 
             transform = self._get_transform(key)

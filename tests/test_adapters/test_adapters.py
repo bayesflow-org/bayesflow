@@ -691,3 +691,14 @@ def test_coupled_log_det_jac_is_only_summed(batch_size):
     assert_allclose(filtered(filtered({"w": w}), inverse=True)["w"], w)
     with pytest.raises(ValueError, match="AsSimplex"):
         filtered({"w": w}, log_det_jac=True, reduce_log_det_jac=False)
+
+
+def test_filter_transform_log_det_jac_uses_predicate_direction():
+    x = np.asarray([[1.0, 2.0, 3.0]], dtype=np.float32)
+    adapter = bf.Adapter().standardize(predicate=lambda key, value, inverse: inverse, mean=0.0, std=2.0)
+
+    _, forward = adapter({"x": x}, log_det_jac=True)
+    _, inverse = adapter({"x": x}, inverse=True, log_det_jac=True)
+
+    assert forward == {}
+    assert_allclose(inverse["x"], np.asarray([3 * np.log(2.0)], dtype=np.float32))

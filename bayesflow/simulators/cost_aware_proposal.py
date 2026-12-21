@@ -49,7 +49,8 @@ class CostAwareProposal(Simulator):
             batch is split equally among the provided k values. Default is 1.0.
         gmin : float, optional
             Minimum value for the regularized cost used in the acceptance probability
-            calculation. It also offsets the predicted cost before exponentiation.
+            calculation. It also offsets the predicted cost before exponentiation. A good 
+            heuristic choice is the mean of the cost.
             Default is 0.2.
         max_attempts : int, optional
             Maximum number of sampling batches to attempt before raising if the
@@ -72,6 +73,9 @@ class CostAwareProposal(Simulator):
         self.rng = rng
         if self.rng is None:
             self.rng = np.random.default_rng()
+
+        logging.info(f"Cost Aware simulator does rejection sampling of the prior for {len(self.k)} different k values")
+
 
     def _draw_prior(self, n: int) -> tuple[np.ndarray, list[str] | None]:
         """Draw ``n`` parameter sets from the prior.
@@ -146,17 +150,21 @@ class CostAwareProposal(Simulator):
         Returns
         -------
         data : dict of str to np.ndarray
-            A dictionary with a 'parameters' key of shape ``batch_shape + prior_shape``,
-            plus one entry per named parameter (shape ``batch_shape``) if the prior
-            returns dicts.
+            One entry per prior key (shape ``batch_shape``) if the prior returns
+            dicts, otherwise a 'parameters' key of shape ``batch_shape + prior_shape``.
+            A 'k' entry of zeros and a 'sample_weight' entry of ones are included
+            so the output keys match :py:meth:`sample` with ``cost_aware=True``.
         """
         if seed is not None:
             reseed_random_state(self.rng, np.random.SeedSequence(seed))
 
         theta_samples, keys = self._draw_prior(int(np.prod(batch_shape)))
-        data = {"parameters": theta_samples}
-        if keys is not None:
-            data.update(dict(zip(keys, theta_samples.T)))
+        # same keys as cost-aware sampling: named entries for dict priors, 'parameters' for array priors
+        data = dict(zip(keys, theta_samples.T)) if keys is not None else {"parameters": theta_samples}
+        # k=0 means "no rejection" (see _predicate), so prior samples carry weight 1
+        n = int(np.prod(batch_shape))
+        data["k"] = np.zeros(n)
+        data["sample_weight"] = np.ones(n)
         return self._restore_batch_shape(data, batch_shape)
 
     @allow_batch_size
@@ -191,15 +199,15 @@ class CostAwareProposal(Simulator):
             - 'sample_weight': An array of shape ``batch_shape`` of importance
               weights computed by :py:meth:`compute_weights`. Named to match the
               ``sample_weight`` key consumed by the estimator loss functions.
+            - A 'parameters' entry of shape ``batch_shape + prior_shape`` if the
+              prior returns arrays.
             - If the prior returns dicts, exactly one entry per prior key
-              (shape ``batch_shape``), so the output keys match the input keys
-              and chained simulators can consume them by name via
-              :py:func:`make_simulator`.
-            - If the prior returns arrays, a 'parameters' entry of shape
-              ``batch_shape + prior_shape``.
+              (shape ``batch_shape``), so chained simulators can consume them
+              by name via :py:func:`make_simulator`.
 
-            If ``cost_aware`` is False, the prior samples are returned unchanged
-            (see :py:meth:`sample_prior`).
+            The output keys are the same for ``cost_aware=True`` and
+            ``cost_aware=False`` (see :py:meth:`sample_prior`), so the same
+            adapter works in both modes.
         """
         if seed is not None:
             reseed_random_state(self.rng, np.random.SeedSequence(seed))
@@ -218,8 +226,6 @@ class CostAwareProposal(Simulator):
         all_outputs = {}
         all_ks = []
         all_costs = []
-
-        logging.info(f"Cost Aware simulator does rejection sampling of the prior for {n_k} different k values")
 
         for i, k_val in enumerate(k_vals):
             # Distribute remainder to the first few k values
@@ -474,6 +480,10 @@ class CostAwareProposal(Simulator):
             the ``cost_model``.
         """
         predicted_cost = self.cost_model(samples)
+
+        if k == 0:
+            # g = 1, so prob_accept = gmin even though no rejection is needed; accept all
+            return np.ones(len(predicted_cost), dtype=bool), predicted_cost
 
         g_val = self._regularize_cost(predicted_cost, k=k)
 

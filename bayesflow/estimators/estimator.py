@@ -434,6 +434,7 @@ class Estimator(BackendEstimator):
 
     def compile(
         self,
+        optimizer: keras.Optimizer | str | None = None,
         *args,
         inference_metrics: Any | None = None,
         summary_metrics: Any | None = None,
@@ -444,6 +445,8 @@ class Estimator(BackendEstimator):
 
         Parameters
         ----------
+        optimizer : keras.Optimizer or str, optional
+            Optimizer used by :meth:`fit`. ``None`` keeps the current optimizer and its state, if there is one.
         inference_metrics : keras.Metric or Sequence[keras.Metric], optional
             Metric(s) to set on the inference_network.
         summary_metrics : keras.Metric or Sequence[keras.Metric], optional
@@ -460,7 +463,10 @@ class Estimator(BackendEstimator):
             else:
                 self.summary_network._metrics = summary_metrics
 
-        return super().compile(*args, **kwargs)
+        if optimizer is None:
+            optimizer = getattr(self, "optimizer", None)
+
+        return super().compile(optimizer, *args, **kwargs)
 
     def fit(self, *, dataset: keras.utils.PyDataset | None = None, simulator: Simulator | None = None, **kwargs):
         """
@@ -544,7 +550,7 @@ class Estimator(BackendEstimator):
     def compile_from_config(self, config):
         """Compile the estimator from a saved configuration."""
         self.compile(**deserialize(config))
-        if hasattr(self, "optimizer") and self.built:
+        if getattr(self, "optimizer", None) is not None and self.built:
             self.optimizer.build(self.trainable_variables)
 
     @classmethod

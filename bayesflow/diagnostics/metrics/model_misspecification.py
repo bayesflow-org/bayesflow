@@ -302,6 +302,9 @@ def _ledoit_wolf(centered):
 
 
 def _fit_mahalanobis(reference, *, norm="l2", covariance="empirical"):
+    if norm not in ("l2", "linf"):
+        raise ValueError("norm must be 'l2' or 'linf'.")
+
     mean = reference.mean(axis=0)
     if covariance == "empirical":
         cov = np.atleast_2d(np.cov(reference, rowvar=False))
@@ -310,16 +313,30 @@ def _fit_mahalanobis(reference, *, norm="l2", covariance="empirical"):
     else:
         raise ValueError("covariance must be 'empirical' or 'ledoit_wolf'.")
 
-    if norm == "l2":
+    # Check rank in correlation space so feature units do not determine the cutoff.
+    scale = np.sqrt(np.diag(cov))
+    try:
+        if np.any(scale == 0):
+            raise np.linalg.LinAlgError("A feature has zero variance.")
+        corr = cov / scale[:, None] / scale[None, :]
+        if np.linalg.matrix_rank(corr, hermitian=True) < len(scale):
+            raise np.linalg.LinAlgError("The correlation matrix is rank deficient.")
+        chol = np.linalg.cholesky(corr)
+    except np.linalg.LinAlgError as error:
+        if norm == "linf":
+            raise ValueError("Cholesky whitening requires a positive definite covariance.") from error
+        # A pseudoinverse in correlation space would change the distance off the reference subspace.
         precision = np.linalg.pinv(cov, hermitian=True)
         return lambda x: _l2_distances(x - mean, precision)
-    if norm == "linf":
-        try:
-            chol = np.linalg.cholesky(cov)
-        except np.linalg.LinAlgError as error:
-            raise ValueError("Cholesky whitening requires a positive definite covariance.") from error
-        return lambda x: np.max(np.abs(solve_triangular(chol, (x - mean).T, lower=True)), axis=0)
-    raise ValueError("norm must be 'l2' or 'linf'.")
+
+    order = 2 if norm == "l2" else np.inf
+
+    def score(x):
+        standardized = (x - mean) / scale
+        whitened = solve_triangular(chol, standardized.T, lower=True)
+        return np.linalg.norm(whitened, ord=order, axis=0)
+
+    return score
 
 
 def mahalanobis_scores(
@@ -336,17 +353,20 @@ def mahalanobis_scores(
     observed_samples, reference_samples : np.ndarray
         Two-dimensional arrays with one row per dataset and matching summary dimensions.
     norm : {"l2", "linf"}, optional
-        Euclidean Mahalanobis distance using a pseudo-inverse, or the largest absolute
-        coordinate after lower Cholesky whitening. The latter requires positive definite
-        covariance and can depend on feature order.
+        Euclidean norm or largest absolute coordinate after lower Cholesky whitening.
+        The latter can depend on feature order. If the covariance is numerically singular
+        after rescaling, ``"l2"`` uses the pseudoinverse of the original covariance and
+        ``"linf"`` raises a ValueError.
     covariance : {"empirical", "ledoit_wolf"}, optional
         Sample covariance (divisor n - 1) or Ledoit-Wolf shrinkage towards a scaled identity.
 
     Returns
     -------
     np.ndarray
-        Distances of shape (num_observed,). With default options, their mean matches
-        :func:`mahalanobis_distance` up to floating-point precision.
+        Distances of shape (num_observed,). For well-conditioned sample covariances,
+        the default scores average to :func:`mahalanobis_distance` up to rounding.
+        With very different feature scales, the batch function's pseudoinverse can
+        discard directions that the per-dataset scores retain.
     """
     return _score_samples(observed_samples, reference_samples, method="mahalanobis", norm=norm, covariance=covariance)
 

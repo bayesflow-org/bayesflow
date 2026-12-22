@@ -40,6 +40,39 @@ def test_mahalanobis_singular_and_one_dimensional():
         diag.mahalanobis_scores(observed, reference, norm="linf")
 
 
+def test_mahalanobis_feature_rescaling():
+    reference = np.array([[-1, -1], [-1, 1], [1, -1], [1, 1]], dtype=float)
+    observed = 10.0 * np.eye(2)
+    expected = 10.0 / np.sqrt(4.0 / 3.0)  # Each feature has sample variance 4/3.
+    for scale in ([1e8, 1.0], [1e-8, 1.0]):
+        for norm in ("l2", "linf"):
+            scores = diag.mahalanobis_scores(observed * scale, reference * scale, norm=norm)
+            np.testing.assert_allclose(scores, [expected, expected])
+
+
+def test_linf_rejects_collinear_features():
+    reference = np.array([[0.0, 0.0], [1.0, 1.0], [3.0, 3.0]])
+    observed = np.array([[0.0, 1.0]])
+    for scale in ([1.0, 1.0], [1.0, 10.0], [1.0, 1e8]):
+        with np.testing.assert_raises_regex(ValueError, "positive definite"):
+            diag.mahalanobis_scores(observed * scale, reference * scale, norm="linf")
+
+
+def test_l2_preserves_singular_pseudoinverse():
+    reference = np.array([[-1.0, -2.0], [0.0, 0.0], [1.0, 2.0]])
+    # The covariance is v v.T for v = (1, 2). Its pseudoinverse is v v.T / 25.
+    scores = diag.mahalanobis_scores(np.array([[1.0, 0.0]]), reference)
+    np.testing.assert_allclose(scores, [0.2])
+
+
+def test_legacy_mahalanobis_preserves_pseudoinverse():
+    reference = np.array([[-1e8, -1], [-1e8, 1], [1e8, -1], [1e8, 1]])
+    observed = np.array([[0.0, 10.0], [1e8, 0.0]])
+    precision = np.linalg.pinv(np.cov(reference, rowvar=False), hermitian=True)
+    expected = np.mean([mahalanobis(x, reference.mean(axis=0), precision) for x in observed])
+    np.testing.assert_allclose(diag.mahalanobis_distance(observed, reference), expected)
+
+
 def test_whitened_norms_follow_cholesky_coordinates():
     observed, reference, _ = _samples()
     chol = np.linalg.cholesky(np.cov(reference, rowvar=False))

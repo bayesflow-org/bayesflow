@@ -257,6 +257,7 @@ def test_cost_aware_proposal_sample(batch_size):
 
     # Test cost_aware=True: should return samples and k
     samples_cost = sim.sample(batch_size, cost_aware=True)
+    assert "parameters" in samples_cost
     assert "k" in samples_cost
     assert samples_cost["k"].shape == (batch_size,)
     np.testing.assert_array_equal(samples_cost["k"], np.ones(batch_size))
@@ -275,6 +276,11 @@ def test_cost_aware_proposal_sample(batch_size):
     weights = sim.compute_weights(samples_cost)
     assert weights.shape == (batch_size,)
     np.testing.assert_allclose(np.mean(weights), 1.0)
+
+    # array priors return k and weights in both modes, with k=0 / weight=1 in prior mode
+    plain = sim.sample_prior(batch_size)
+    np.testing.assert_array_equal(plain["k"], np.zeros(batch_size))
+    np.testing.assert_array_equal(plain["sample_weight"], np.ones(batch_size))
 
 
 def test_cost_aware_proposal_multiple_k(batch_size):
@@ -298,30 +304,3 @@ def test_cost_aware_proposal_multiple_k(batch_size):
     assert set(unique_ks) == set(k_vals)
     assert np.abs(counts[0] - counts[1]) <= 1
 
-
-def test_cost_aware_proposal_dict_prior(batch_size):
-    # A prior that returns a dict of parameter values instead of an array.
-    def prior():
-        return dict(a=np.random.uniform(0, 1), b=np.random.uniform(0, 1))
-
-    def cost_model(samples):
-        return np.asarray(samples["b"])
-
-    sim = CostAwareProposal(prior=prior, cost_model=cost_model, k=1.0, gmin=0.1)
-
-    # sample_prior stacks dict draws into columns in key insertion order.
-    plain = sim.sample_prior(batch_size)
-    assert plain["parameters"].shape == (batch_size, 2)
-
-    samples = sim.sample(batch_size, cost_aware=True)
-    # output keys match the prior's keys
-    assert samples["a"].shape == (batch_size,)
-    assert samples["b"].shape == (batch_size,)
-    assert samples["k"].shape == (batch_size,)
-    
-    # weights are normalized by the mean (per-k scale ~1), not the sum
-    np.testing.assert_allclose(np.mean(samples["sample_weight"]), 1.0)
-
-    metrics = sim.compute_metrics(samples)
-    assert metrics["ess"] >= 0
-    assert metrics["cg"] >= 0

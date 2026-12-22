@@ -49,7 +49,7 @@ class CostAwareProposal(Simulator):
             batch is split equally among the provided k values. Default is 1.0.
         gmin : float, optional
             Minimum value for the regularized cost used in the acceptance probability
-            calculation. It also offsets the predicted cost before exponentiation. A good 
+            calculation. It also offsets the predicted cost before exponentiation. A good
             heuristic choice is the mean of the cost.
             Default is 0.2.
         max_attempts : int, optional
@@ -304,7 +304,7 @@ class CostAwareProposal(Simulator):
             Regularized cost values with shape ``(batch_size,)``.
         """
         return np.maximum(self.gmin, (cost + self.gmin) ** k)
-    
+
     def compute_weights_per_k(
         self, samples: dict[str, np.ndarray] | np.ndarray, k: float, costs: np.ndarray | None = None
     ) -> np.ndarray:
@@ -351,7 +351,7 @@ class CostAwareProposal(Simulator):
             Predicted costs for all samples, aligned with the row order of
             ``accepted_samples``. If not provided, they are computed by
             evaluating the ``cost_model``.
-        
+
         Returns
         -------
         weights : np.ndarray

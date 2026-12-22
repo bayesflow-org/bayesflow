@@ -640,8 +640,11 @@ def _fit_density(reference, *, network=None, epochs=50, batch_size=128, optimize
     elif not callable(getattr(network, "log_prob", None)):
         raise ValueError("network must provide a callable log_prob() method.")
 
+    # Subtract the same offset before casting so large shifts do not erase small differences.
+    reference_mean = reference.mean(axis=0, dtype=np.float64)
+
     def data(x):
-        return {"inference_variables": x.astype(keras.config.floatx(), copy=False)}
+        return {"inference_variables": (x - reference_mean).astype(keras.config.floatx(), copy=False)}
 
     dataset = OfflineDataset(data=data(reference), batch_size=batch_size, adapter=None)
     model = BasicEstimator(inference_network=network, standardize="inference_variables")
@@ -667,7 +670,8 @@ def density_scores(
     ----------
     observed_samples, reference_samples : np.ndarray
         Two-dimensional summary matrices with one row per dataset and matching feature counts.
-        Only the reference summaries are used for training.
+        Only the reference summaries are used for training. Their mean is subtracted
+        from all inputs in float64 before conversion to the network's input dtype.
     network : InferenceNetwork, optional
         Network compatible with unconditional training in a BasicEstimator. It must provide
         one log density per row via ``log_prob``. The supplied network is trained in place.

@@ -285,6 +285,14 @@ def test_mmd_invalid_options():
             diag.mmd_scores(observed, reference, **options)
 
 
+def _fitted_flow_nll(model, samples, reference):
+    import keras
+
+    centered = samples - reference.mean(axis=0, dtype=np.float64)
+    data = {"inference_variables": centered.astype(keras.config.floatx())}
+    return -np.asarray(model.log_prob(data), dtype=np.float64)
+
+
 def test_density_validates_inputs_before_training():
     from unittest.mock import patch
 
@@ -303,6 +311,35 @@ def test_density_validates_inputs_before_training():
                 diag.fit_summary_diagnostic(reference, method="density", **{option: 0})
 
 
+def test_density_preserves_large_translation(random_seed):
+    import keras
+
+    from bayesflow.networks import CouplingFlow
+
+    reference = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
+    observed = np.array([[0.0, 0.0], [2.0, 0.0], [3.0, -1.0]])
+    calibration = np.array([[0.5, -0.5], [1.0, 1.0], [2.0, -1.0]])
+
+    def diagnose(shift):
+        # Match initialization and use a single batch to isolate the effect of translation.
+        keras.utils.set_random_seed(random_seed)
+        return diag.summary_space_diagnostics(
+            observed + shift,
+            reference + shift,
+            calibration + shift,
+            method="density",
+            network=CouplingFlow(depth=1, subnet_kwargs={"widths": (8,)}),
+            epochs=1,
+            batch_size=len(reference),
+        )
+
+    baseline = diagnose(0.0)
+    shifted = diagnose(np.array([1e8, -1e8]))
+    assert np.ptp(baseline["scores"]) > 0
+    for key in ("scores", "calibration_scores", "quantiles"):
+        np.testing.assert_allclose(shifted[key], baseline[key], rtol=1e-5, atol=1e-6)
+
+
 def test_density_scores_default_network():
     import keras
 
@@ -312,8 +349,8 @@ def test_density_scores_default_network():
     history = keras.callbacks.History()
     scores = diag.density_scores(observed, reference, epochs=1, callbacks=[history])
     assert isinstance(history.model.inference_network, CouplingFlow)
-    data = {"inference_variables": observed.astype(keras.config.floatx())}
-    np.testing.assert_allclose(scores, -history.model.log_prob(data), rtol=1e-5, atol=1e-6)
+    expected = _fitted_flow_nll(history.model, observed, reference)
+    np.testing.assert_allclose(scores, expected, rtol=1e-5, atol=1e-6)
 
 
 def test_density_fits_once_and_centers_on_calibration():
@@ -339,14 +376,11 @@ def test_density_fits_once_and_centers_on_calibration():
     assert len(starts) == 1
     assert counter.model.inference_network is network
 
-    def nll(samples):
-        data = {"inference_variables": samples.astype(keras.config.floatx())}
-        return -np.asarray(counter.model.log_prob(data), dtype=np.float64)
-
-    cal = nll(calibration)
+    cal = _fitted_flow_nll(counter.model, calibration, reference)
+    scores = _fitted_flow_nll(counter.model, observed, reference)
     offset = cal.mean()
     np.testing.assert_allclose(result["offset"], offset)
-    np.testing.assert_allclose(result["scores"], nll(observed) - offset, atol=1e-6)
+    np.testing.assert_allclose(result["scores"], scores - offset, atol=1e-6)
     np.testing.assert_allclose(result["calibration_scores"], cal - offset, atol=1e-6)
     np.testing.assert_allclose(result["quantiles"], np.quantile(cal - offset, [0.05, 0.95]), atol=1e-6)
 
@@ -433,7 +467,8 @@ def test_density_bootstrap_reuses_fitted_network(summary_network, adapter):
 
     # Evaluate precomputed summaries with the same model to avoid a second random fit.
     indices = np.random.default_rng(3).integers(len(reference), size=40)
-    for key, samples in (("calibration_scores", reference[indices]), ("scores", observed)):
-        summaries = estimator.summarize({"observables": samples})
-        data = {"inference_variables": summaries.astype(keras.config.floatx())}
-        np.testing.assert_allclose(result[key], -history.model.log_prob(data), rtol=1e-5, atol=1e-6)
+    ref = estimator.summarize({"observables": reference})
+    obs = estimator.summarize({"observables": observed})
+    for key, samples in (("calibration_scores", ref[indices]), ("scores", obs)):
+        expected = _fitted_flow_nll(history.model, samples, ref)
+        np.testing.assert_allclose(result[key], expected, rtol=1e-5, atol=1e-6)

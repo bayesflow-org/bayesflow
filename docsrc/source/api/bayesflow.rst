@@ -27,6 +27,7 @@ please refer to the :doc:`Examples <../examples>` section.
     estimators
     experimental
     links
+    losses
     masking
     metrics
     networks

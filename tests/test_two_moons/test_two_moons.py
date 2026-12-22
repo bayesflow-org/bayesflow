@@ -16,7 +16,7 @@ def test_fit(estimator, train_dataset, validation_dataset, batch_size):
     mock_data = keras.tree.map_structure(keras.ops.convert_to_tensor, mock_data)
     mock_data_shapes = keras.tree.map_structure(keras.ops.shape, mock_data)
     estimator.build(mock_data_shapes)
-    estimator.compile()
+    estimator.compile(optimizer="rmsprop")
 
     untrained_weights = copy.deepcopy(estimator.weights)
     untrained_metrics = estimator.evaluate(validation_dataset, return_dict=True)

@@ -8,6 +8,8 @@ import keras
 
 from bayesflow.adapters import Adapter
 from bayesflow.datasets import OnlineDataset
+from bayesflow.losses import AuxiliaryLoss
+from bayesflow.losses.auxiliary_loss import check_stateless, validate_auxiliary_losses
 from bayesflow.masking import MaskHandler, MaskName
 from bayesflow.simulators import Simulator
 from bayesflow.types import Tensor
@@ -19,6 +21,20 @@ from .backend_estimators import BackendEstimator
 
 class Estimator(BackendEstimator):
     """Base class for all BayesFlow estimators."""
+
+    #: Whether :meth:`compute_metrics` evaluates auxiliary losses passed to :meth:`compile`.
+    #: Subclasses that override :meth:`compute_metrics` without evaluating them must set this to ``False``.
+    supports_auxiliary_losses: bool = False
+
+    @property
+    def auxiliary_losses(self) -> list:
+        """Auxiliary losses attached with :meth:`compile`."""
+        return list(getattr(self, "_auxiliary_losses", []))
+
+    def _build_auxiliary_losses(self, losses: Sequence[AuxiliaryLoss]) -> None:
+        for loss in losses:
+            loss.build(self._auxiliary_loss_shapes)
+            check_stateless(loss)
 
     def _with_layer_losses(self, loss: Tensor) -> dict[str, Tensor]:
         """Combine loss with the losses registered by the sublayers."""
@@ -77,6 +93,9 @@ class Estimator(BackendEstimator):
             enriched_shapes["_summary_outputs"] = summary_outputs_shape
 
         self._build_inference_network(enriched_shapes)
+
+        self._auxiliary_loss_shapes = enriched_shapes
+        self._build_auxiliary_losses(self.auxiliary_losses)
 
         self.built = True
 
@@ -168,7 +187,7 @@ class Estimator(BackendEstimator):
         else:
             return None, {}, None
 
-        resolved_conditions, summary_outputs = self._standardize_and_resolve(
+        resolved_conditions, summary_outputs, _ = self._standardize_and_resolve(
             inference_conditions=adapted.get("inference_conditions"),
             summary_variables=adapted.get("summary_variables"),
             summary_outputs=summary_outputs,
@@ -293,9 +312,10 @@ class Estimator(BackendEstimator):
         -------
         resolved_conditions : Tensor or None
             Standardized inference conditions concatenated with summary outputs.
-        summary_outputs : Tensor, dict, or None
-            For ``purpose="call"``: summary network output tensor or ``None``.
-            For ``purpose="metrics"``: dict of summary metrics.
+        summary_outputs : Tensor or None
+            Summary network outputs, or ``None`` without a summary network.
+        summary_metrics : dict[str, Tensor]
+            Summary network metrics. Empty for ``purpose="call"`` or without a summary network.
         """
         inference_conditions = self.standardizer.maybe_standardize(
             inference_conditions, key="inference_conditions", stage=stage
@@ -303,7 +323,7 @@ class Estimator(BackendEstimator):
         summary_variables = self.standardizer.maybe_standardize(
             summary_variables, key="summary_variables", stage=stage, mask=summary_kwargs.get(MaskName.MASK)
         )
-        resolved_conditions, summary_outputs = self.condition_builder.resolve(
+        return self.condition_builder.resolve(
             summary_network=self.summary_network,
             inference_conditions=inference_conditions,
             summary_variables=summary_variables,
@@ -313,7 +333,6 @@ class Estimator(BackendEstimator):
             purpose=purpose,
             **summary_kwargs,
         )
-        return resolved_conditions, summary_outputs
 
     @classmethod
     def build_adapter(
@@ -434,9 +453,11 @@ class Estimator(BackendEstimator):
 
     def compile(
         self,
+        optimizer: keras.Optimizer | str | None = None,
         *args,
         inference_metrics: Any | None = None,
         summary_metrics: Any | None = None,
+        auxiliary_losses: Sequence[AuxiliaryLoss] | None = None,
         **kwargs,
     ):
         """
@@ -444,13 +465,28 @@ class Estimator(BackendEstimator):
 
         Parameters
         ----------
+        optimizer : keras.Optimizer or str, optional
+            Optimizer used by :meth:`fit`. ``None`` keeps the current optimizer and its state, if there is one.
         inference_metrics : keras.Metric or Sequence[keras.Metric], optional
             Metric(s) to set on the inference_network.
         summary_metrics : keras.Metric or Sequence[keras.Metric], optional
             Metric(s) to set on the summary_network (if present).
+        auxiliary_losses : Sequence[AuxiliaryLoss], optional
+            Losses added to the training objective, see :mod:`bayesflow.losses`. They are also part of the
+            validation loss.
+            Replaces previously attached losses; ``None`` keeps them, ``[]`` removes them.
         *args, **kwargs
             Additional arguments passed to the parent compile method.
         """
+        if auxiliary_losses is not None:
+            auxiliary_losses = validate_auxiliary_losses(auxiliary_losses)
+            if auxiliary_losses and not self.supports_auxiliary_losses:
+                raise ValueError(f"{type(self).__name__} does not support auxiliary losses.")
+
+            if self.built:
+                self._build_auxiliary_losses(auxiliary_losses)
+            self._auxiliary_losses = auxiliary_losses
+
         if inference_metrics:
             self.inference_network._metrics = inference_metrics
 
@@ -460,7 +496,10 @@ class Estimator(BackendEstimator):
             else:
                 self.summary_network._metrics = summary_metrics
 
-        return super().compile(*args, **kwargs)
+        if optimizer is None:
+            optimizer = getattr(self, "optimizer", None)
+
+        return super().compile(optimizer, *args, **kwargs)
 
     def fit(self, *, dataset: keras.utils.PyDataset | None = None, simulator: Simulator | None = None, **kwargs):
         """
@@ -544,7 +583,7 @@ class Estimator(BackendEstimator):
     def compile_from_config(self, config):
         """Compile the estimator from a saved configuration."""
         self.compile(**deserialize(config))
-        if hasattr(self, "optimizer") and self.built:
+        if getattr(self, "optimizer", None) is not None and self.built:
             self.optimizer.build(self.trainable_variables)
 
     @classmethod
@@ -573,6 +612,9 @@ class Estimator(BackendEstimator):
 
         if hasattr(self, "summary_network") and self.summary_network is not None:
             config["summary_metrics"] = self.summary_network._metrics
+
+        if self.auxiliary_losses:
+            config["auxiliary_losses"] = self.auxiliary_losses
 
         return base_config | serialize(config)
 

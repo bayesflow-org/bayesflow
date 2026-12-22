@@ -6,6 +6,7 @@ import numpy as np
 import keras
 
 from bayesflow.adapters import Adapter
+from bayesflow.losses import EstimatorContext
 from bayesflow.networks import InferenceNetwork, SummaryNetwork
 from bayesflow.masking import MaskHandler, MaskName
 from bayesflow.types import Tensor
@@ -46,6 +47,8 @@ class BasicEstimator(Estimator):
     **kwargs : dict, optional
         Additional arguments passed to the :py:class:`bayesflow.estimators.Estimator` class.
     """
+
+    supports_auxiliary_losses = True
 
     def __init__(
         self,
@@ -117,10 +120,11 @@ class BasicEstimator(Estimator):
         -------
         metrics : dict[str, Tensor]
             Dictionary containing the total loss under the key "loss", as well as all tracked
-            metrics for the inference and summary networks. Each metric key is prefixed with
-            "inference_" or "summary_" to indicate its source.
+            metrics for the inference and summary networks and the auxiliary losses. Each metric key is
+            prefixed with the class name of its network or the name of its auxiliary loss.
         """
 
+        raw_inference_variables = inference_variables
         inference_variables = self.standardizer.maybe_standardize(
             inference_variables, key="inference_variables", stage=stage
         )
@@ -134,7 +138,7 @@ class BasicEstimator(Estimator):
         summary_kwargs = MaskHandler.collect_summary_masks(masks)
         inference_kwargs = self._prepare_inference_kwargs(MaskHandler.collect_inference_masks(masks), adapted=kwargs)
 
-        resolved_conditions, summary_metrics = self._standardize_and_resolve(
+        resolved_conditions, summary_outputs, summary_metrics = self._standardize_and_resolve(
             inference_conditions, summary_variables, stage=stage, purpose="metrics", **summary_kwargs
         )
         inference_metrics = self.inference_network.compute_metrics(
@@ -157,7 +161,30 @@ class BasicEstimator(Estimator):
             f"{self.summary_network.__class__.__name__}/{key}": value for key, value in summary_metrics.items()
         }
 
-        metrics = self._with_layer_losses(loss) | inference_metrics | summary_metrics
+        auxiliary_metrics = {}
+        if self.auxiliary_losses:
+            batch = dict(
+                inference_variables=raw_inference_variables,
+                inference_conditions=inference_conditions,
+                summary_variables=summary_variables,
+                sample_weight=sample_weight,
+                **masks,
+            )
+            context = EstimatorContext(
+                self,
+                stage=stage,
+                data={key: value for key, value in batch.items() if value is not None} | kwargs,
+                inference_variables=inference_variables,
+                conditions=resolved_conditions,
+                summary_outputs=summary_outputs,
+                sample_weight=sample_weight,
+            )
+            for auxiliary_loss in self.auxiliary_losses:
+                values = auxiliary_loss.compute(context)
+                loss = loss + auxiliary_loss.weight * values["loss"]
+                auxiliary_metrics |= {f"{auxiliary_loss.name}/{key}": value for key, value in values.items()}
+
+        metrics = self._with_layer_losses(loss) | inference_metrics | summary_metrics | auxiliary_metrics
         return metrics
 
     def fit(self, *args, **kwargs):
@@ -366,7 +393,7 @@ class BasicEstimator(Estimator):
 
         summary_kwargs = MaskHandler.collect_summary_masks(adapted)
 
-        resolved_conditions, _ = self._standardize_and_resolve(
+        resolved_conditions, _, _ = self._standardize_and_resolve(
             adapted.get("inference_conditions"),
             adapted.get("summary_variables"),
             stage="inference",

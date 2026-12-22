@@ -129,6 +129,7 @@ Several video tutorials are available as part of the [Learning Bayesian Statisti
 17. [From ABC to BayesFlow](examples/From_ABC_to_BayesFlow.ipynb) - Upgrade from sequential to amortized inference.
 18. [Bayesian experimental design](examples/Bayesian_Experimental_Design.ipynb) - Perform adaptive sequential experiments.
 19. [Model predictive control](examples/Model_Predictive_Control.ipynb) - Use posterior uncertainty to guide robust control of an inverted double pendulum.
+20. [Cost-aware sampling](examples/Cost_Aware_Sampling.ipynb) - Reduce simulation cost by sampling parameters from a cost-aware proposal and correcting with importance weights.
 
 ### Tutorial papers
 

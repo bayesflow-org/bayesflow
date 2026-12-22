@@ -233,6 +233,25 @@ def test_mmd_singletons_differ_from_batch_mmd():
     np.testing.assert_allclose(scores, [expected, expected])
 
 
+def test_mmd_preserves_small_positive_distances():
+    reference = np.zeros((3, 1))
+    distances = np.array([0.0, 1e-12, 1e-9, 1e-8])
+    observed = distances[:, None]
+    rbf = diag.mmd_scores(observed, reference, bandwidth=1.0)
+    imq = diag.mmd_scores(observed, reference, kernel="imq", scales=(1.0,))
+    # Against a point mass, the leading terms have relative errors of order distance squared.
+    expected = [distances, np.sqrt(2.0) * distances]
+    np.testing.assert_allclose([rbf, imq], expected, rtol=1e-12, atol=0.0)
+
+
+def test_mmd_handles_overflowing_squared_distances():
+    reference = np.zeros((2, 1))
+    observed = np.array([[1e200]])
+    # The cross-kernel vanishes even when the squared distance exceeds float64 range.
+    scores = diag.mmd_scores(observed, reference, kernel="imq", scales=(0.25, 4.0))
+    np.testing.assert_allclose(scores, [2.0])
+
+
 def test_mmd_matches_dense_kernel_for_both_kernels():
     observed, reference, _ = _samples()
     all_samples = np.concatenate((reference, observed))

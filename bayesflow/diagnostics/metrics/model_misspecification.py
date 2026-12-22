@@ -538,10 +538,9 @@ def _fit_mmd(
             bandwidth2 = bandwidth * bandwidth
         if not 0 < bandwidth2 < np.inf:
             raise ValueError("The squared bandwidth must be finite and positive.")
-        diagonal = 1.0
 
-        def kernel_matrix(dist2):
-            return np.exp(-0.5 * dist2 / bandwidth2)
+        def kernel_gap(dist2):
+            return -np.expm1(-0.5 * dist2 / bandwidth2)
 
     elif kernel in ("imq", "inverse_multiquadratic"):
         if bandwidth is not None:
@@ -549,27 +548,30 @@ def _fit_mmd(
         scales = np.logspace(-6, 6, 11) if scales is None else np.array(scales, dtype=float)
         if scales.ndim != 1 or scales.size == 0 or not np.all(np.isfinite(scales) & (scales > 0)):
             raise ValueError("scales must be a non-empty sequence of finite positive numbers.")
-        diagonal = float(len(scales))
 
-        def kernel_matrix(dist2):
-            return sum(scale / (scale + dist2) for scale in scales)
+        def kernel_gap(dist2):
+            # Evaluate t / (t + c) with the correct limits at t = 0 and t = infinity.
+            with np.errstate(divide="ignore", over="ignore"):
+                return sum(1.0 / (1.0 + scale / dist2) for scale in scales)
 
     else:
         raise ValueError("kernel must be 'rbf', 'imq' or 'inverse_multiquadratic'.")
 
-    def mean_kernel(x):
+    def mean_gap(x):
         means = np.zeros(len(x))
         for i in range(0, len(x), chunk_size):
             block = x[i : i + chunk_size]
             for j in range(0, len(reference), chunk_size):
                 dist2 = cdist(block, reference[j : j + chunk_size], metric="sqeuclidean")
-                means[i : i + chunk_size] += kernel_matrix(dist2).sum(axis=1)
+                means[i : i + chunk_size] += kernel_gap(dist2).sum(axis=1)
         return means / len(reference)
 
-    reference_mean = mean_kernel(reference).mean()
+    # Both kernels have constant diagonals. Accumulate k(x, x) - k(x, y) directly
+    # to avoid cancellation when the kernel values are close to the diagonal.
+    reference_gap = mean_gap(reference).mean()
 
     def score(x):
-        squared = diagonal + reference_mean - 2 * mean_kernel(x)
+        squared = 2 * mean_gap(x) - reference_gap
         return np.sqrt(np.maximum(squared, 0.0))
 
     return score

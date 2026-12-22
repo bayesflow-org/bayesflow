@@ -9,7 +9,12 @@ from .expected_calibration_error import expected_calibration_error
 from .classifier_two_sample_test import classifier_two_sample_test
 from .model_misspecification import (
     bootstrap_comparison,
+    density_scores,
+    fit_summary_diagnostic,
     mahalanobis_distance,
+    mahalanobis_scores,
+    mmd_scores,
+    summary_space_diagnostics,
     summary_space_comparison,
 )
 from .calibration_log_gamma import calibration_log_gamma, gamma_null_distribution, gamma_discrepancy

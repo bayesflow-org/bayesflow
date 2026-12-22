@@ -116,6 +116,9 @@ def test_invalid_summary_inputs():
     for bad in (reference[:0], reference[:1], reference[:, :0], reference[:, 0], reference * np.nan):
         with np.testing.assert_raises(ValueError):
             diag.fit_summary_diagnostic(bad)
+    for dtype in (bool, complex, object, "U1", "V2", [("x", "f4")]):
+        with np.testing.assert_raises_regex(ValueError, "real numeric"):
+            diag.fit_summary_diagnostic(np.zeros((2, 2), dtype=dtype))
     with patch.object(model_misspecification, "fit_summary_diagnostic", side_effect=AssertionError("Unexpected fit.")):
         for score in (diag.mahalanobis_scores, diag.mmd_scores, diag.density_scores):
             for bad in (observed[:, :1], observed[0], observed[:0], observed * np.inf):
@@ -415,6 +418,28 @@ def test_bayesflow_learned_and_precomputed_summaries_match(summary_network, adap
     precomputed = diag.summary_space_diagnostics(*summaries, method="mmd")
     for key in ("scores", "calibration_scores", "quantiles"):
         np.testing.assert_allclose(raw[key], precomputed[key])
+
+
+def test_bfloat16_summaries_are_supported(adapter):
+    from bayesflow.estimators import BasicEstimator
+    from tests.utils import MeanStdSummaryNetwork
+
+    network = MeanStdSummaryNetwork(dtype="mixed_bfloat16")
+    estimator = BasicEstimator(adapter=adapter, inference_network=None, summary_network=network)
+    splits = [{"observables": x} for x in _samples()]
+    summaries = [estimator.summarize(split) for split in splits]
+    assert all(x.dtype.name == "bfloat16" for x in summaries)
+
+    expected = diag.summary_space_diagnostics(*(x.astype(np.float64) for x in summaries))
+    learned = diag.summary_space_diagnostics(*splits, estimator=estimator)
+    precomputed = diag.summary_space_diagnostics(*summaries)
+    for key in ("scores", "calibration_scores", "quantiles"):
+        np.testing.assert_allclose(learned[key], expected[key])
+        np.testing.assert_allclose(precomputed[key], expected[key])
+
+    for value in (np.nan, np.inf):
+        with np.testing.assert_raises_regex(ValueError, "finite"):
+            diag.fit_summary_diagnostic(np.full_like(summaries[1], value))
 
 
 def test_scoring_one_dataset_at_a_time_matches_joint_scoring():

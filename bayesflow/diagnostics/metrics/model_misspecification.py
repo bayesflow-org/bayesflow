@@ -222,7 +222,9 @@ def _l2_distances(centered, precision):
 def _summaries(samples, name, num_features=None):
     """Check that the first axis indexes datasets and the second indexes summary features."""
     values = np.asarray(samples)
-    if values.ndim != 2 or 0 in values.shape or values.dtype.kind not in "iuf":
+    # NumPy reports bfloat16 as kind "V", which also includes structured arrays.
+    is_real = values.dtype.kind in "iuf" or values.dtype.name == "bfloat16"
+    if values.ndim != 2 or 0 in values.shape or not is_real:
         raise ValueError(f"{name} must be a non-empty, real numeric array of shape (num_datasets, num_features).")
     if num_features is not None and values.shape[1] != num_features:
         raise ValueError(f"Expected {num_features} features in {name}, got {values.shape[1]}.")

@@ -255,6 +255,25 @@ def fit_summary_diagnostic(
     callable
         Maps summaries of shape (num_datasets, num_features) to scores of shape (num_datasets,).
         The same fitted reference is used for every call.
+
+    Notes
+    -----
+    For ``method="density"``, a supplied network is trained in place. Use a fresh
+    network for each fit. Retraining it changes the scores returned by this callable.
+
+    Examples
+    --------
+    Fit once and reuse the calibration offset and threshold for both batches.
+
+    >>> rng = np.random.default_rng(42)
+    >>> reference, calibration, first, second = [rng.normal(size=(n, 3)) for n in (200, 150, 6, 4)]
+    >>> score = bf.diagnostics.fit_summary_diagnostic(reference, method="mmd")
+    >>> calibration_scores = score(calibration)
+    >>> offset = calibration_scores.mean()
+    >>> threshold = np.quantile(calibration_scores - offset, 0.95)
+    >>> flags = [score(batch) - offset > threshold for batch in (first, second)]
+    >>> [batch_flags.shape for batch_flags in flags]
+    [(6,), (4,)]
     """
     reference = _summaries(reference_samples, "reference_samples").copy()
     if len(reference) < 2:
@@ -387,6 +406,10 @@ def summary_space_diagnostics(
     **kwargs,
 ) -> dict:
     """Score each observed dataset and calibrate the scores against the same fitted reference.
+
+    Each call fits a new diagnostic, including training the network for ``method="density"``.
+    To reuse calibration quantiles across batches, use :func:`fit_summary_diagnostic`
+    and keep the same scorer and centering offset.
 
     Parameters
     ----------

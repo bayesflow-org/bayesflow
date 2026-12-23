@@ -495,6 +495,27 @@ def test_log_det_jac_inverse(adapter_log_det_jac_inverse, random_data):
 
 
 @pytest.mark.cpu_fallback_on_mps
+def test_log_det_jac_inverse_missing_keys(random_data):
+    # the inverse is not strict by default, so neither is its log_det_jac
+    adapter = bf.Adapter().sqrt("p2").constrain("p3", lower=0).standardize(include=["x1", "p1"], mean=1.0, std=2.0)
+    transformed, forward_log_det_jac = adapter(random_data, log_det_jac=True)
+    subset = {key: transformed[key] for key in ["p1", "p3"]}
+
+    data = adapter(subset, inverse=True)
+    data_with_jac, inverse_log_det_jac = adapter(subset, inverse=True, log_det_jac=True)
+
+    assert set(inverse_log_det_jac.keys()) == {"p1", "p3"}
+    for key in subset.keys():
+        assert np.allclose(data[key], data_with_jac[key])
+        assert np.allclose(forward_log_det_jac[key], -inverse_log_det_jac[key])
+
+    # the forward direction stays strict by default
+    for transform in adapter.transforms:
+        with pytest.raises(KeyError):
+            transform.log_det_jac({"d1": random_data["d1"]}, {})
+
+
+@pytest.mark.cpu_fallback_on_mps
 def test_log_det_jac_exceptions(random_data):
     # Test cannot compute inverse log_det_jac
     # e.g., when we apply a concat and then a transform that

@@ -438,9 +438,57 @@ def test_accuracy_random_points():
     thetas = rng.normal(size=(N, D))
     wide = thetas[:, None, :] + rng.normal(scale=5.0, size=(N, S, D))
     narrow = thetas[:, None, :] + rng.normal(scale=0.01, size=(N, S, D))
-    atc_wide = bf.diagnostics.metrics.accuracy_random_points(wide, thetas)["values"]
+    out_wide = bf.diagnostics.metrics.accuracy_random_points(wide, thetas)
     atc_narrow = bf.diagnostics.metrics.accuracy_random_points(narrow, thetas)["values"]
-    assert atc_wide > atc_narrow
+    assert out_wide["values"] > atc_narrow
+    assert out_wide["coverage_values"].shape == (N,)
+    assert np.all((out_wide["coverage_values"] > 0) & (out_wide["coverage_values"] < 1))
+
+
+def test_accuracy_random_points_atc_on_unit_grid():
+    # draws far from all targets: coverage values near 0, so ECP is 1 from alpha = 0.5 on
+    rng = np.random.default_rng(0)
+    targets = rng.normal(size=(100, 2))
+    draws = targets[:, None] + 100.0 + rng.normal(size=(100, 50, 2))
+    out = bf.diagnostics.metrics.accuracy_random_points(draws, targets, standardize=False, rng=0)
+    alpha = np.linspace(0.5, 1.0, 11)
+    assert np.isclose(out["values"], np.sum((1 - alpha) * 0.05))
+    assert out["ks_pvalue"] < 1e-10
+
+
+def _tarp_pvalues(num_datasets, num_draws, num_variables, width=1.0, num_seeds=20, discrete=False):
+    # posterior N(m, (0.7 * width)^2), target from N(m, 0.7^2): calibrated for width=1
+    p_values = []
+    for seed in range(num_seeds):
+        rng = np.random.default_rng(seed)
+        means = rng.normal(scale=0.7, size=(num_datasets, num_variables))
+        targets = means + rng.normal(scale=0.7, size=(num_datasets, num_variables))
+        draws = means[:, None] + rng.normal(scale=0.7 * width, size=(num_datasets, num_draws, num_variables))
+        if discrete:
+            targets, draws = np.round(targets), np.round(draws)
+        out = bf.diagnostics.metrics.accuracy_random_points(draws, targets, rng=rng)
+        p_values.append(out["ks_pvalue"])
+    return np.array(p_values)
+
+
+@pytest.mark.parametrize(
+    "num_datasets,num_draws,num_variables,discrete",
+    [
+        (500, 10, 2, False),  # coverage k / num_draws is discrete for few draws
+        (50, 50, 1000, False),  # standardizing with the targets alone biases the coverage in high dimensions
+        (500, 50, 1, True),  # discrete parameters give tied distances
+    ],
+)
+def test_accuracy_random_points_pvalue_calibrated(num_datasets, num_draws, num_variables, discrete):
+    # p-values should be about uniform for a calibrated posterior
+    p_values = _tarp_pvalues(num_datasets, num_draws, num_variables, discrete=discrete)
+    assert np.mean(p_values < 0.05) <= 0.2
+    assert 0.2 < np.median(p_values) < 0.8
+
+
+def test_accuracy_random_points_pvalue_detects_wide_posterior():
+    p_values = _tarp_pvalues(num_datasets=200, num_draws=100, num_variables=2, width=2.0, num_seeds=5)
+    assert np.all(p_values < 0.01)
 
 
 def test_bootstrap_comparison_shapes():

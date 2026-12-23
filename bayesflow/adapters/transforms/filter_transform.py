@@ -163,8 +163,20 @@ class FilterTransform(Transform):
 
         return self.transform_map[key]
 
-    def log_det_jac(self, data: dict[str, Tensor], log_det_jac: dict[str, Tensor], *, strict: bool = True, **kwargs):
+    def log_det_jac(
+        self,
+        data: dict[str, Tensor],
+        log_det_jac: dict[str, Tensor],
+        *,
+        strict: bool = None,
+        inverse: bool = False,
+        **kwargs,
+    ):
         data = data.copy()
+
+        if strict is None:
+            # same defaults as forward and inverse
+            strict = not inverse
 
         if strict and self.include is not None:
             missing_keys = set(self.include) - set(data.keys())
@@ -174,7 +186,7 @@ class FilterTransform(Transform):
         for key, value in data.items():
             if self._should_transform(key, value, inverse=False):
                 transform = self._get_transform(key)
-                ldj = transform.log_det_jac(value, **kwargs)
+                ldj = transform.log_det_jac(value, inverse=inverse, **kwargs)
                 if ldj is None:
                     continue
                 elif key in log_det_jac:

@@ -62,16 +62,26 @@ class MapTransform(Transform):
         return data
 
     def log_det_jac(
-        self, data: dict[str, Tensor], log_det_jac: dict[str, Tensor], *, strict: bool = True, **kwargs
+        self,
+        data: dict[str, Tensor],
+        log_det_jac: dict[str, Tensor],
+        *,
+        strict: bool = None,
+        inverse: bool = False,
+        **kwargs,
     ) -> dict[str, Tensor]:
         data = data.copy()
+
+        if strict is None:
+            # same defaults as forward and inverse
+            strict = not inverse
 
         if strict:
             self._check_keys(data)
 
         for key, transform in self.transform_map.items():
             if key in data:
-                ldj = transform.log_det_jac(data[key], **kwargs)
+                ldj = transform.log_det_jac(data[key], inverse=inverse, **kwargs)
 
                 if ldj is None:
                     continue

@@ -320,3 +320,28 @@ def test_checkpoint_exists_warning(tmp_path, caplog):
     assert "not automatically loaded" not in warning
     assert "Upon refitting, the checkpoint will be overwritten." in warning
     assert "To restore the estimator" in warning
+
+
+def test_auxiliary_losses(tmp_path):
+    from bayesflow.losses import PointSupervision
+    from bayesflow.networks import CouplingFlow, DeepSet
+    from bayesflow.scoring_rules import MeanScore
+
+    def make_workflow(**kwargs):
+        return bf.BasicWorkflow(
+            inference_network=CouplingFlow(depth=1, subnet_kwargs=dict(widths=(8,))),
+            summary_network=DeepSet(summary_dim=4, embed_dim=8, mlp_widths=(8,)),
+            inference_variables=["parameters"],
+            summary_variables=["observables"],
+            simulator=bf.simulators.SIR(subsample=None),
+            checkpoint_filepath=str(tmp_path),
+            **kwargs,
+        )
+
+    workflow = make_workflow(auxiliary_losses=[PointSupervision(scores=[MeanScore()], weight=0.5)])
+    for _ in range(2):
+        history = workflow.fit_online(epochs=1, batch_size=4, num_batches_per_epoch=2, verbose=0)
+        assert "PointSupervision/loss" in history.history
+
+    assert [loss.weight for loss in make_workflow(restore=True).estimator.auxiliary_losses] == [0.5]
+    assert make_workflow(restore=True, auxiliary_losses=[]).estimator.auxiliary_losses == []

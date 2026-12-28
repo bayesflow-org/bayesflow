@@ -15,6 +15,7 @@ from bayesflow.networks import InferenceNetwork, ScoringRuleNetwork, SummaryNetw
 from bayesflow.simulators import Simulator
 from bayesflow.adapters import Adapter
 from bayesflow.estimators import BasicEstimator, ScoringRuleEstimator
+from bayesflow.losses import AuxiliaryLoss
 from bayesflow.types import LogProb, Shape, Tensor
 from bayesflow.utils import (
     filter_kwargs,
@@ -78,6 +79,9 @@ class BasicWorkflow(Workflow):
         Variables to standardize during preprocessing (default is "inference_variables"). These will be
         passed to the corresponding estimator constructor and can be either "all" or any subset of
         ["inference_variables", "summary_variables", "inference_conditions"].
+    auxiliary_losses : Sequence[AuxiliaryLoss], optional
+        Losses added to the training objective, see :mod:`bayesflow.losses` (default is None).
+        If given, they replace the losses of a restored estimator.
     **kwargs : dict, optional
         Additional keyword arguments organized by context. Recognized keys:
         - ``inference_kwargs`` : dict
@@ -106,6 +110,7 @@ class BasicWorkflow(Workflow):
         inference_conditions: Sequence[str] | str | None = None,
         summary_variables: Sequence[str] | str | None = None,
         standardize: Sequence[str] | str = "inference_variables",
+        auxiliary_losses: Sequence[AuxiliaryLoss] | None = None,
         **kwargs: Any,
     ) -> None:
         self.simulator = simulator
@@ -132,6 +137,10 @@ class BasicWorkflow(Workflow):
 
         if restore:
             self.load_estimator()
+
+        # fit compiles again with the optimizer and keeps the auxiliary losses
+        if auxiliary_losses is not None:
+            self.estimator.compile(auxiliary_losses=auxiliary_losses)
 
     @property
     def adapter(self) -> Adapter:

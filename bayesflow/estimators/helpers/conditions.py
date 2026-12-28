@@ -90,8 +90,8 @@ class ConditionBuilder:
         stage : str
             Current stage (``"training"``, ``"validation"``, or ``"inference"``).
         purpose : {"call", "metrics"}
-            ``"call"``  — forward pass: returns raw summary outputs.
-            ``"metrics"`` — training/validation: returns summary metric dict.
+            ``"call"``: forward pass without metrics.
+            ``"metrics"``: training/validation, also computes summary metrics.
         batch_size : int, optional
             Batch size for the summary network (default is ``None``).
         **summary_kwargs
@@ -104,9 +104,10 @@ class ConditionBuilder:
         -------
         resolved_conditions : Tensor or None
             ``inference_conditions`` concatenated with summary outputs (if any).
-        summary_outputs : Tensor, dict, or None
-            ``purpose="call"``:  summary network output tensor, or ``None``.
-            ``purpose="metrics"``: dict of summary metrics (may be empty).
+        summary_outputs : Tensor or None
+            Summary network outputs, or ``None`` without a summary network.
+        summary_metrics : dict[str, Tensor]
+            Summary network metrics. Empty for ``purpose="call"`` or without a summary network.
 
         Raises
         ------
@@ -120,8 +121,7 @@ class ConditionBuilder:
         if summary_network is None:
             if summary_variables is not None:
                 raise ValueError("Cannot use summary_variables without a summary network.")
-            empty_outputs = None if purpose == "call" else {}
-            return inference_conditions, empty_outputs
+            return inference_conditions, None, {}
 
         if summary_variables is None and summary_outputs is None:
             raise ValueError("Summary variables are required when a summary network is present.")
@@ -132,7 +132,7 @@ class ConditionBuilder:
             )
             summary_outputs = metrics.pop("outputs")
             conditions = concatenate_valid((inference_conditions, summary_outputs), axis=-1)
-            return conditions, metrics
+            return conditions, summary_outputs, metrics
 
         if summary_outputs is None:
             summary_outputs = _summarize(summary_network, summary_variables, batch_size, summary_kwargs)
@@ -140,7 +140,7 @@ class ConditionBuilder:
             summary_outputs = keras.ops.convert_to_tensor(summary_outputs)
 
         conditions = concatenate_valid((inference_conditions, summary_outputs), axis=-1)
-        return conditions, summary_outputs
+        return conditions, summary_outputs, {}
 
     @staticmethod
     def resolve_ancestral(

@@ -51,5 +51,13 @@ class BackendEstimator(BaseBackendEstimator):
         -------
         keras.callbacks.History
             A Keras ``History`` object containing training metrics.
+
+        Raises
+        ------
+        ValueError
+            If the model was compiled without an optimizer.
         """
+        if self.compiled and self.optimizer is None:
+            raise ValueError("Training needs an optimizer. Pass one to `compile(optimizer=...)`.")
+
         return super().fit(x=dataset, y=None, **filter_kwargs(kwargs, super().fit))

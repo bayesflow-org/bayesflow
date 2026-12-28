@@ -26,7 +26,7 @@ EXAMPLES = [
 def test_fit_sample(simulator, estimator, request):
     simulator = request.getfixturevalue(simulator)
     estimator = request.getfixturevalue(estimator)
-    estimator.compile()
+    estimator.compile(optimizer="rmsprop")
 
     metrics = estimator.compute_metrics(**estimator.to_batch(simulator.sample(2)))
     assert "loss" in metrics
@@ -73,7 +73,7 @@ NETWORKS = {
 def test_fit_sample_networks(simulator, network, request):
     simulator = request.getfixturevalue(simulator)
     estimator = estimator_for(simulator, NETWORKS[network])
-    estimator.compile()
+    estimator.compile(optimizer="rmsprop")
 
     estimator.fit(simulator=simulator, batch_size=2, num_batches=1, epochs=1)
 
@@ -148,7 +148,7 @@ def test_padding_preserves_loss(simulator, estimator, request):
 
 
 def test_fit_with_validation_data(two_level_simulator, two_level_estimator):
-    two_level_estimator.compile()
+    two_level_estimator.compile(optimizer="rmsprop")
 
     history = two_level_estimator.fit(
         dataset=two_level_simulator.sample(4), validation_data=two_level_simulator.sample(3), batch_size=2, epochs=1

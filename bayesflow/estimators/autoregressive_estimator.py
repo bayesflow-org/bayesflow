@@ -57,6 +57,8 @@ class AutoregressiveEstimator(BasicEstimator):
         Additional keyword arguments passed to `BasicEstimator`.
     """
 
+    supports_auxiliary_losses = False
+
     def __init__(
         self,
         *,

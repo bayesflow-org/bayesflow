@@ -133,7 +133,7 @@ class RatioEstimator(Estimator):
         summary_kwargs = MaskHandler.collect_summary_masks(masks)
         inference_kwargs = MaskHandler.collect_inference_masks(masks)
 
-        resolved_conditions, summary_metrics = self._standardize_and_resolve(
+        resolved_conditions, _, summary_metrics = self._standardize_and_resolve(
             inference_conditions, summary_variables, stage=stage, purpose="metrics", **summary_kwargs
         )
 

@@ -7,6 +7,7 @@ effective training strategy (e.g., online or offline).
 from .online_dataset import OnlineDataset
 from .offline_dataset import OfflineDataset
 from .disk_dataset import DiskDataset
+from .h5_dataset import H5Dataset, save_h5
 
 from .ensemble_dataset import EnsembleDataset
 from .ensemble_online_dataset import EnsembleOnlineDataset

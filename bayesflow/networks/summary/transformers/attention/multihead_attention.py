@@ -53,9 +53,11 @@ class MultiHeadAttention(keras.Layer):
     flash_attention : bool or None, optional
         FlashAttention policy forwarded to Keras. If None, FlashAttention is used whenever
         available unless disabled via ``keras.config.disable_flash_attention()``. If True, it is
-        required and unsupported inputs raise an error. If False, FlashAttention is prohibited,
-        although the backend may still use another optimized attention implementation. By default
-        None.
+        required, and inputs that Keras recognizes as unsupported raise an error. On the JAX
+        backend, Keras (as of 3.15) does not recognize every unsupported input: some, such as odd
+        sequence lengths during training, fall back to XLA attention with only a logged error.
+        If False, FlashAttention is prohibited, although the backend may still use another
+        optimized attention implementation. By default None.
     attention_dtype : {"float16", "bfloat16"} or None, optional
         Mixed compute dtype of the underlying Keras attention layer. Its variables remain in
         ``float32``, while its projections and attention computation use the requested dtype. The
@@ -146,6 +148,23 @@ class MultiHeadAttention(keras.Layer):
         if gate_ffn:
             self.ffn_scale = self.add_weight(shape=(), initializer="zeros", trainable=True)
 
+    @staticmethod
+    def broadcast_attention_mask(attention_mask: Tensor | None, query: Tensor) -> Tensor | None:
+        """Expand a key-padding mask from ``(B, 1, S)`` to ``(B, T, S)`` on the JAX backend.
+
+        JAX's cuDNN attention only accepts masks with explicit query and key lengths, so the
+        expanded mask lets masked attention run with FlashAttention.
+        """
+        if attention_mask is None or keras.backend.backend() != "jax" or keras.ops.ndim(attention_mask) != 3:
+            return attention_mask
+
+        batch_size, mask_query_length, key_length = keras.ops.shape(attention_mask)
+        if mask_query_length != 1:
+            return attention_mask
+
+        query_length = keras.ops.shape(query)[1]
+        return keras.ops.broadcast_to(attention_mask, (batch_size, query_length, key_length))
+
     def call(
         self,
         x: Tensor,
@@ -186,7 +205,7 @@ class MultiHeadAttention(keras.Layer):
             key=key_value,
             value=key_value,
             training=training,
-            attention_mask=attention_mask,
+            attention_mask=self.broadcast_attention_mask(attention_mask, query),
             use_causal_mask=use_causal_mask,
         )
         attention_out = self.attention_dropout(attention_out, training=training)
@@ -250,7 +269,7 @@ class MultiHeadAttention(keras.Layer):
             query,
             key_value_cache[0],
             key_value_cache[1],
-            attention_mask=attention_mask,
+            attention_mask=self.broadcast_attention_mask(attention_mask, query),
             training=training,
             return_attention_scores=False,
         )

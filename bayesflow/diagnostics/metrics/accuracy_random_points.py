@@ -35,6 +35,7 @@ def accuracy_random_points(
 
     References:
     [1] Lemos et al., 2023, https://proceedings.mlr.press/v202/lemos23a/lemos23a.pdf
+    [2] sbi, TARP with ATC and KS p-value, https://github.com/sbi-dev/sbi/blob/main/sbi/diagnostics/tarp.py
 
     Parameters
     ----------
@@ -62,26 +63,34 @@ def accuracy_random_points(
     resolution    : int, optional, default: 20
         The number of credibility intervals (CIs) to consider
     standardize : bool, optional (default = True)
-        Whether to normalize parameters to ``[0, 1]`` before computing
-        distances.
+        Whether to standardize each variable by its mean and standard deviation
+        over targets and draws before computing distances.
     distance : callable, optional (default = L2)
         Distance function accepting two arrays of shape ``(..., D)`` and
         returning distances of shape ``(...,)``. Defaults to Euclidean (L2).
-    rng : np.random.Generator, optional (default = None)
+    rng : np.random.Generator or int, optional (default = None)
+        Random number generator or seed, used for the default references and to
+        randomize the coverage values.
 
     Returns
     -------
     result : dict
         Dictionary containing:
 
-        - "atc" : float
-            Area to curve: signed difference between ECP and the diagonal
-            for alpha > 0.5. Values near 0 indicate calibration;
-            positive values indicate overdispersion; negative values indicate
-            underdispersion.
+        - "values" : float
+            Area to curve (ATC): signed difference between ECP and the diagonal
+            for alpha >= 0.5. Positive values indicate overdispersion; negative
+            values indicate underdispersion. Values near 0 do not imply
+            calibration: a biased posterior can also give an ATC near 0.
         - "ks_pvalue" : float
-            p-value of a two-sample Kolmogorov-Smirnov test between ECP and
-            alpha. Values close to 1 indicate calibration.
+            p-value of a one-sample Kolmogorov-Smirnov test of the coverage
+            values against U(0, 1). Small values indicate miscalibration. With
+            the default references, the coverage values of neighboring datasets
+            are dependent, so the p-value is approximate for few datasets.
+        - "coverage_values" : np.ndarray
+            Coverage value per dataset, of shape ``(num_datasets,)``: the
+            randomized fraction of posterior draws closer to the reference than
+            the target. Uniform on (0, 1) for a calibrated posterior.
         - "metric_name" : str
             The name of the metric ("TARP").
         - "variable_names" : str
@@ -101,14 +110,18 @@ def accuracy_random_points(
     posterior_samples = samples["estimates"]
     num_datasets, num_draws, _ = posterior_samples.shape
 
+    rng = np.random.default_rng(rng)
     if references is None:
-        rng = np.random.default_rng(rng)
         shift_id = rng.integers(1, num_datasets)
         references = np.roll(thetas, shift=shift_id, axis=0)
 
     if standardize:
-        _mean = thetas.mean(axis=0, keepdims=True)
-        _std = thetas.std(axis=0, keepdims=True)
+        # statistics over targets and draws together; the targets alone bias the coverage in high dimensions
+        pooled = np.concatenate([thetas[:, None, :], posterior_samples], axis=1).reshape(-1, thetas.shape[-1])
+        pooled = pooled[np.isfinite(pooled).all(axis=1)]  # a single NaN or inf draw would spoil the scaling
+        _mean = pooled.mean(axis=0, keepdims=True)
+        _std = pooled.std(axis=0, keepdims=True)
+        _std = np.where(_std == 0, 1, _std)  # constant variables
         posterior_samples = (posterior_samples - _mean[:, None, :]) / _std[:, None, :]
         references = (references - _mean) / _std
         thetas = (thetas - _mean) / _std
@@ -116,10 +129,13 @@ def accuracy_random_points(
     sample_dists = distance(references[:, None, :], posterior_samples)
     theta_dists = distance(references, thetas)
 
-    # fraction of posterior samples closer to reference than true theta
-    coverage_values = np.sum(sample_dists < theta_dists[:, None], axis=1) / num_draws
+    # fraction of posterior samples closer to reference than true theta, randomized (also over
+    # ties) so that it is uniform on (0, 1) for a calibrated posterior
+    num_closer = np.sum(sample_dists < theta_dists[:, None], axis=1)
+    num_ties = np.sum(sample_dists == theta_dists[:, None], axis=1)
+    coverage_values = (num_closer + rng.uniform(size=num_datasets) * (num_ties + 1)) / (num_draws + 1)
 
-    hist, alpha_grid = np.histogram(coverage_values, bins=resolution, density=True)
+    hist, alpha_grid = np.histogram(coverage_values, bins=resolution, range=(0, 1), density=True)
 
     # empirical CDF via cumsum, prepend 0 to match alpha_grid length
     ecp = np.cumsum(hist) / hist.sum()
@@ -129,12 +145,13 @@ def accuracy_random_points(
     dalpha = alpha_grid[1] - alpha_grid[0]
     atc = np.sum((ecp[midindex:] - alpha_grid[midindex:]) * dalpha)
 
-    ks_pvalue = kstest(ecp, alpha_grid)[1]
+    ks_pvalue = kstest(coverage_values, "uniform").pvalue
 
     variable_names = samples["estimates"].variable_names
     return {
         "values": atc,
         "ks_pvalue": ks_pvalue,
+        "coverage_values": coverage_values,
         "metric_name": "TARP",
         "variable_names": variable_names,
     }

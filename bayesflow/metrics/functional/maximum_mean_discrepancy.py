@@ -1,21 +1,12 @@
 import keras
 
 from bayesflow.types import Tensor
-from bayesflow.utils import issue_url
+from bayesflow.utils import issue_url, off_diagonal_mean
 from bayesflow.utils.serialization import serializable
 
 from typing import Literal
 
 from .kernels import gaussian, inverse_multiquadratic
-
-
-def _within_sample_mean(k: Tensor, num_samples) -> Tensor:
-    """Mean of the off-diagonal entries of a within-sample kernel matrix, or k(x, x) for a single sample."""
-    off_diagonal_sum = keras.ops.sum(
-        keras.ops.where(keras.ops.cast(keras.ops.eye(num_samples), "bool"), keras.ops.zeros_like(k), k)
-    )
-    num_pairs = keras.ops.cast(num_samples * (num_samples - 1), keras.ops.dtype(k))
-    return keras.ops.where(num_pairs > 0, off_diagonal_sum / keras.ops.maximum(num_pairs, 1.0), keras.ops.mean(k))
 
 
 @serializable("bayesflow.metrics")
@@ -69,9 +60,8 @@ def maximum_mean_discrepancy(
         )
 
     if unbiased:
-        m, n = keras.ops.shape(x)[0], keras.ops.shape(y)[0]
-        xx = _within_sample_mean(kernel_fn(x, x, **kwargs), m)
-        yy = _within_sample_mean(kernel_fn(y, y, **kwargs), n)
+        xx = off_diagonal_mean(kernel_fn(x, x, **kwargs))
+        yy = off_diagonal_mean(kernel_fn(y, y, **kwargs))
         xy = keras.ops.mean(kernel_fn(x, y, **kwargs))
     else:
         xx = keras.ops.mean(kernel_fn(x, x, **kwargs))

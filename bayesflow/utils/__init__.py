@@ -104,6 +104,7 @@ from .tensor_utils import (
     expand_tile,
     fill_triangular_matrix,
     non_batch_axis,
+    off_diagonal_mean,
     pad,
     positive_diag,
     repeat_and_flatten,

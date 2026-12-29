@@ -195,6 +195,20 @@ def weighted_mean(elements: Tensor, weights: Tensor = None) -> Tensor:
     return keras.ops.mean(elements * expand_right_as(weights, elements))
 
 
+def off_diagonal_mean(matrix: Tensor) -> Tensor:
+    """Return the mean of the off-diagonal entries of a square matrix.
+
+    For a 1 × 1 matrix, return its sole element.
+    """
+    n = keras.ops.shape(matrix)[0]
+    diagonal_mask = keras.ops.cast(keras.ops.eye(n), "bool")
+    off_diagonal_sum = keras.ops.sum(keras.ops.where(diagonal_mask, keras.ops.zeros_like(matrix), matrix))
+    num_entries = keras.ops.cast(n * (n - 1), keras.ops.dtype(matrix))
+    return keras.ops.where(
+        num_entries > 0, off_diagonal_sum / keras.ops.maximum(num_entries, 1.0), keras.ops.mean(matrix)
+    )
+
+
 def searchsorted(sorted_sequence: Tensor, values: Tensor, side: str = "left") -> Tensor:
     """
     Find indices where elements should be inserted to maintain order.

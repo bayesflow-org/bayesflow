@@ -1,7 +1,7 @@
 import keras
 
 from bayesflow.types import Tensor
-from bayesflow.utils import issue_url
+from bayesflow.utils import issue_url, off_diagonal_mean
 from bayesflow.utils.serialization import serializable
 
 from typing import Literal
@@ -34,7 +34,8 @@ def maximum_mean_discrepancy(
     kernel   : str, optional (default - "inverse_multiquadratic")
         The (mixture of) kernels to be used for the MMD computation.
     unbiased : bool, optional (default - False)
-        Whether to use the unbiased MMD estimator. Default is False.
+        Whether to use the unbiased MMD estimator. Default is False. A sample set of size 1 has no pairs for its
+        within-sample term, so that term falls back to k(x, x), as in the biased estimator.
 
     Returns
     -------
@@ -59,10 +60,9 @@ def maximum_mean_discrepancy(
         )
 
     if unbiased:
-        m, n = keras.ops.shape(x)[0], keras.ops.shape(y)[0]
-        xx = (1.0 / (m * (m + 1))) * keras.ops.sum(kernel_fn(x, x, **kwargs))
-        yy = (1.0 / (n * (n + 1))) * keras.ops.sum(kernel_fn(y, y, **kwargs))
-        xy = (2.0 / (m * n)) * keras.ops.sum(kernel_fn(x, y, **kwargs))
+        xx = off_diagonal_mean(kernel_fn(x, x, **kwargs))
+        yy = off_diagonal_mean(kernel_fn(y, y, **kwargs))
+        xy = keras.ops.mean(kernel_fn(x, y, **kwargs))
     else:
         xx = keras.ops.mean(kernel_fn(x, x, **kwargs))
         yy = keras.ops.mean(kernel_fn(y, y, **kwargs))

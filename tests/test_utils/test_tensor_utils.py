@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from bayesflow._backend import grad
-from bayesflow.utils import log_abs_det
+from bayesflow.utils import log_abs_det, off_diagonal_mean
 from tests.utils import assert_allclose
 
 
@@ -46,3 +46,11 @@ def test_weighted_mean_aligns_weights_with_batch_axis(elements_shape, weights_sh
     per_example = np.reshape(keras.ops.convert_to_numpy(elements), (4, -1)).mean(axis=-1)
     expected = np.mean(np.arange(4) * per_example)
     assert_allclose(weighted_mean(elements, weights), expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("n", [1, 2, 5])
+def test_off_diagonal_mean(n):
+    matrix = np.random.default_rng(0).standard_normal((n, n)).astype(np.float32)
+    expected = matrix[0, 0] if n == 1 else matrix[~np.eye(n, dtype=bool)].mean()
+
+    assert_allclose(off_diagonal_mean(keras.ops.convert_to_tensor(matrix)), expected, rtol=1e-5, atol=1e-6)

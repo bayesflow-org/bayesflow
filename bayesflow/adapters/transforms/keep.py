@@ -22,11 +22,11 @@ class Keep(Transform):
     We are interested only in theta and x, to keep only theta and x we should use the following;
 
     >>> adapter = (
-        bf.adapters.Adapter()
-            # drop data from unneeded priors alpha, and r
-            # only keep theta and x
-            .keep(("theta", "x"))
-        )
+    ...     bf.adapters.Adapter()
+    ...     # drop data from unneeded priors alpha, and r
+    ...     # only keep theta and x
+    ...     .keep(("theta", "x"))
+    ... )
 
     The following example shows the usage in a more general case:
 

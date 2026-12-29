@@ -9,7 +9,7 @@ from .parametric_distribution_score import ParametricDistributionScore
 
 @serializable("bayesflow.scoring_rules", disable_module_check=True)
 class MixtureScore(ParametricDistributionScore):
-    r""":math:`S(\hat p_{\phi_{1\ldots K},w_{1\ldots K}},\theta)=-\sum_{k=1}^{K} \log w_k+\log(\hat p_{\phi_k}(\theta))`
+    r""":math:`S(\hat p_{\phi_{1\ldots K},w_{1\ldots K}},\theta)=-\log\sum_{k=1}^{K} w_k\,\hat p_{\phi_k}(\theta)`
 
     Log-score of mixture of parametric distribution components.
 
@@ -47,12 +47,12 @@ class MixtureScore(ParametricDistributionScore):
     >>> from bayesflow.networks import ScoringRuleNetwork
     >>> from bayesflow.scoring_rules import MvNormalScore, MixtureScore
     >>> inference_network = ScoringRuleNetwork(
-            mix=MixtureScore(
-                mvn1=MvNormalScore(),
-                mvn2=MvNormalScore(),
-                mvn3=MvNormalScore(),
-            )
-        )
+    ...     mix=MixtureScore(
+    ...         mvn1=MvNormalScore(),
+    ...         mvn2=MvNormalScore(),
+    ...         mvn3=MvNormalScore(),
+    ...     )
+    ... )
     """
 
     SKIP_INVERSE_ADAPTER = ("mixture_logits",)

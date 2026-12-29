@@ -21,11 +21,11 @@ class Rename(Transform):
     Examples
     --------
     >>> adapter = (
-        bf.adapters.Adapter()
-        # rename the variables to match the required estimator inputs
-        .rename("theta", "inference_variables")
-        .rename("x", "inference_conditions")
-    )
+    ...     bf.adapters.Adapter()
+    ...     # rename the variables to match the required estimator inputs
+    ...     .rename("theta", "inference_variables")
+    ...     .rename("x", "inference_conditions")
+    ... )
     """
 
     has_permutation_jacobian: ClassVar[bool] = True

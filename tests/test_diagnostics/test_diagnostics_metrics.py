@@ -702,10 +702,11 @@ def test_accuracy_random_points_atc_on_unit_grid():
     rng = np.random.default_rng(0)
     targets = rng.normal(size=(100, 2))
     draws = targets[:, None] + 100.0 + rng.normal(size=(100, 50, 2))
-    out = bf.diagnostics.metrics.accuracy_random_points(draws, targets, standardize=False, rng=0)
+    references = np.roll(targets, 1, axis=0)
+    out = bf.diagnostics.metrics.accuracy_random_points(draws, targets, references=references, standardize=False, rng=0)
     alpha = np.linspace(0.5, 1.0, 11)
     assert np.isclose(out["values"], np.sum((1 - alpha) * 0.05))
-    assert out["ks_pvalue"] < 1e-10
+    assert out["gamma_pvalue"] < 0.01
 
 
 def _tarp_pvalues(num_datasets, num_draws, num_variables, width=1.0, num_seeds=20, discrete=False):
@@ -719,7 +720,7 @@ def _tarp_pvalues(num_datasets, num_draws, num_variables, width=1.0, num_seeds=2
         if discrete:
             targets, draws = np.round(targets), np.round(draws)
         out = bf.diagnostics.metrics.accuracy_random_points(draws, targets, rng=rng)
-        p_values.append(out["ks_pvalue"])
+        p_values.append(out["gamma_pvalue"])
     return np.array(p_values)
 
 

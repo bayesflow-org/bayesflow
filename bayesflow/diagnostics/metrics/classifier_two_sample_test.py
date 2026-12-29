@@ -51,7 +51,7 @@ def classifier_two_sample_test(
     therefore robust to weak, miscalibrated or overfit classifiers [3]. P-values are available from a
     label permutation test (``num_permutations``) and, for the AUC, from the conformal test of [3],
     which calibrates the ranks of the held-out scores without re-training, and from the witness test of [7].
-    With several posterior draws per condition, the held-out classifier scores also give an SBC rank test [6].
+    With several posterior draws per condition, the held-out classifier scores also give an SBC rank test [8].
 
     [1] Lopez-Paz, D., & Oquab, M. (2016). Revisiting classifier two-sample tests. arXiv:1610.06545.
 
@@ -73,6 +73,8 @@ def classifier_two_sample_test(
 
     [7] Kübler, J. M., Stimper, V., Buchholz, S., Muandet, K., & Schölkopf, B. (2022). AutoML two-sample test.
     NeurIPS 2022. arXiv:2206.08843.
+
+    [8] Arruda, J., & Acerbi, L. (2027). In-context classifier two-sample tests for simulation-based inference.
 
     Parameters
     ----------
@@ -116,7 +118,7 @@ def classifier_two_sample_test(
         Hidden layer widths of the default MLP. 'auto' uses two layers of the smallest power of two above
         10 times the number of variables. Ignored if ``classifier`` is passed. Default is 'auto'.
     classifier : keras.Model, scikit-learn classifier, class or callable, optional
-        Classifier to use instead of the default MLP. For example:
+        Classifier to use instead of the default MLP (see [8]). For example:
         - ``keras.Sequential([keras.layers.Dense(64, activation="relu"), keras.layers.Dense(1, "sigmoid")])``.
         - ``sklearn.ensemble.RandomForestClassifier`` or an instance with your settings,
         e.g. ``RandomForestClassifier(n_estimators=500)``.

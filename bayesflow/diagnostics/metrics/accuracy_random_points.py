@@ -31,10 +31,12 @@ def accuracy_random_points(
     credibility levels [1].
 
     By default, each dataset uses a random reference from a different dataset.
+    The per-dataset ranks are tested for uniformity with the gamma test, as in [3].
 
     References:
     [1] Lemos et al., 2023, https://proceedings.mlr.press/v202/lemos23a/lemos23a.pdf
-    [2] sbi, TARP with ATC and KS p-value, https://github.com/sbi-dev/sbi/blob/main/sbi/diagnostics/tarp.py
+    [2] sbi, TARP with ATC, https://github.com/sbi-dev/sbi/blob/main/sbi/diagnostics/tarp.py
+    [3] Arruda & Acerbi, 2027, In-context classifier two-sample tests for simulation-based inference
 
     Parameters
     ----------
@@ -64,8 +66,9 @@ def accuracy_random_points(
         returning distances of shape ``(...,)``. Defaults to Euclidean (L2).
     quantile : float in (0, 1) (default = 0.05)
         The quantile of the gamma null distribution.
-    rng : np.random.Generator, optional (default = None)
-        Random generator for the reference derangement and the gamma null distribution.
+    rng : np.random.Generator or int, optional (default = None)
+        Random generator or seed for the reference derangement, the randomized coverage
+        values and the gamma null distribution.
 
     Returns
     -------
@@ -131,9 +134,9 @@ def accuracy_random_points(
     sample_dists = distance(references[:, None, :], posterior_samples)
     theta_dists = distance(references, thetas)
 
-    # fraction of posterior samples closer to reference than true theta
+    # number of posterior samples closer to reference than true theta, ties broken at random
     num_closer = randomized_ranks(sample_dists, theta_dists, rng)
-    coverage_values = num_closer / num_draws
+    coverage_values = (num_closer + rng.uniform(size=num_datasets)) / (num_draws + 1)
 
     hist, alpha_grid = np.histogram(coverage_values, bins=resolution, range=(0.0, 1.0), density=True)
 

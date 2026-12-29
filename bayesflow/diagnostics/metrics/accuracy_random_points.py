@@ -34,6 +34,7 @@ def accuracy_random_points(
 
     References:
     [1] Lemos et al., 2023, https://proceedings.mlr.press/v202/lemos23a/lemos23a.pdf
+    [2] sbi, TARP with ATC and KS p-value, https://github.com/sbi-dev/sbi/blob/main/sbi/diagnostics/tarp.py
 
     Parameters
     ----------
@@ -84,6 +85,10 @@ def accuracy_random_points(
         - "gamma_pvalue" : float
             Monte Carlo p-value of the gamma test, ``(1 + #{null <= gamma}) / (1 + num_null_draws)``.
             Small values indicate miscalibration.
+        - "coverage_values" : np.ndarray
+            Coverage value per dataset, of shape ``(num_datasets,)``: the
+            randomized fraction of posterior draws closer to the reference than
+            the target. Uniform on (0, 1) for a calibrated posterior.
         - "metric_name" : str
             The name of the metric ("TARP").
         - "variable_names" : str
@@ -148,6 +153,7 @@ def accuracy_random_points(
         "values": atc,
         "log_gamma": log_gamma,
         "gamma_pvalue": gamma_pvalue,
+        "coverage_values": coverage_values,
         "metric_name": "TARP",
         "variable_names": variable_names,
     }

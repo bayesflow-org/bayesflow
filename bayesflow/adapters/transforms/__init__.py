@@ -7,6 +7,7 @@ from .broadcast import Broadcast
 from .concatenate import Concatenate
 from .constrain import Constrain
 from .convert_dtype import ConvertDType
+from .coupled_transform import CoupledTransform
 from .drop import Drop
 from .elementwise_transform import ElementwiseTransform
 from .expand_dims import ExpandDims

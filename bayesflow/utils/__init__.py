@@ -112,6 +112,7 @@ from .tensor_utils import (
     log_abs_det,
     size_of,
     stack_valid,
+    sum_except_batch,
     tile_axis,
     tree_concatenate,
     tree_stack,

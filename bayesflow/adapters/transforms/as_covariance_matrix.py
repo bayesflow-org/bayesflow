@@ -1,15 +1,16 @@
 import keras.ops as ops
 import numpy as np
 import math
+from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
 
 from .constrain import Constrain
-from .elementwise_transform import ElementwiseTransform
+from .coupled_transform import CoupledTransform
 
 
 @serializable("bayesflow.adapters")
-class AsCovarianceMatrix(ElementwiseTransform):
+class AsCovarianceMatrix(CoupledTransform):
     """
     Constrains neural network predictions of a variable to a valid (symmetric,
     positive definite) K x K covariance (or precision) matrix.
@@ -105,4 +106,4 @@ class AsCovarianceMatrix(ElementwiseTransform):
         if inverse:
             ldj = -ldj
 
-        return self._sum_except_batch(ldj)
+        return sum_except_batch(ldj)

@@ -2,6 +2,7 @@ from collections.abc import Callable, Sequence, Mapping
 from typing import Protocol
 
 from bayesflow.types import Tensor
+from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 
 from .elementwise_transform import ElementwiseTransform
@@ -52,6 +53,10 @@ class FilterTransform(Transform):
     @property
     def has_permutation_jacobian(self) -> bool:
         return self.transform_constructor.has_permutation_jacobian
+
+    @property
+    def has_elementwise_jacobian(self) -> bool:
+        return self.transform_constructor.has_elementwise_jacobian
 
     def __repr__(self):
         if e := self.extra_repr():
@@ -163,7 +168,16 @@ class FilterTransform(Transform):
 
         return self.transform_map[key]
 
-    def log_det_jac(self, data: dict[str, Tensor], log_det_jac: dict[str, Tensor], *, strict: bool = True, **kwargs):
+    def log_det_jac(
+        self,
+        data: dict[str, Tensor],
+        log_det_jac: dict[str, Tensor],
+        *,
+        strict: bool = True,
+        inverse: bool = False,
+        reduce: bool = True,
+        **kwargs,
+    ):
         data = data.copy()
 
         if strict and self.include is not None:
@@ -172,14 +186,31 @@ class FilterTransform(Transform):
                 raise KeyError(f"Missing keys from include list: {missing_keys!r}")
 
         for key, value in data.items():
-            if self._should_transform(key, value, inverse=False):
-                transform = self._get_transform(key)
-                ldj = transform.log_det_jac(value, **kwargs)
-                if ldj is None:
-                    continue
-                elif key in log_det_jac:
-                    log_det_jac[key] += ldj
-                else:
-                    log_det_jac[key] = ldj
+            if not self._should_transform(key, value, inverse=inverse):
+                continue
+
+            transform = self._get_transform(key)
+
+            if not reduce and not transform.has_elementwise_jacobian:
+                raise ValueError(
+                    f"{type(transform).__name__} has no log-Jacobian per element for {key!r}. "
+                    "Use reduce_log_det_jac=True."
+                )
+
+            if not reduce and key in log_det_jac:
+                log_det_jac[key] = transform.rearrange_log_det_jac(log_det_jac[key], inverse=inverse)
+
+            ldj = transform.log_det_jac(value, inverse=inverse, **kwargs)
+
+            if ldj is None:
+                continue
+
+            if reduce:
+                ldj = sum_except_batch(ldj)
+
+            if key in log_det_jac:
+                log_det_jac[key] += ldj
+            else:
+                log_det_jac[key] = ldj
 
         return log_det_jac

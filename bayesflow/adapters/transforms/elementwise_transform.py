@@ -1,7 +1,5 @@
 from typing import ClassVar, Union
 
-import keras.ops as ops
-
 from bayesflow.utils.serialization import serializable, deserialize
 from bayesflow.types import Tensor
 
@@ -12,6 +10,9 @@ class ElementwiseTransform:
 
     #: Whether the transform only moves values around, i.e., has a permutation Jacobian.
     has_permutation_jacobian: ClassVar[bool] = False
+
+    #: Whether ``log_det_jac`` returns one value per element of the data.
+    has_elementwise_jacobian: ClassVar[bool] = True
 
     def __call__(self, data: Tensor, inverse: bool = False, **kwargs) -> Tensor:
         if inverse:
@@ -35,8 +36,6 @@ class ElementwiseTransform:
     def log_det_jac(self, data: Tensor, inverse: bool = False, **kwargs) -> Union[Tensor, None]:
         return None
 
-    @staticmethod
-    def _sum_except_batch(data: Tensor) -> Tensor:
-        b = ops.shape(data)[0]
-        data = ops.reshape(data, (b, -1))
-        return ops.sum(data, axis=1)
+    def rearrange_log_det_jac(self, log_det_jac: Tensor, inverse: bool = False) -> Tensor:
+        """Rearrange the log-determinant of the Jacobian of earlier transforms like the data."""
+        return log_det_jac

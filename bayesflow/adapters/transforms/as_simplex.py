@@ -1,12 +1,13 @@
 import keras.ops as ops
 
+from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
-from .elementwise_transform import ElementwiseTransform
+from .coupled_transform import CoupledTransform
 
 
 @serializable("bayesflow.adapters")
-class AsSimplex(ElementwiseTransform):
+class AsSimplex(CoupledTransform):
     """
     Constrains neural network predictions of a data variable to a unit simplex, so that the
     constrained representation is non-negative and sums to one along the given axis.
@@ -133,4 +134,4 @@ class AsSimplex(ElementwiseTransform):
         ldj = self.ldj(data)
         if inverse:
             ldj = -ldj
-        return self._sum_except_batch(ldj)
+        return sum_except_batch(ldj)

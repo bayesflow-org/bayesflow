@@ -2,14 +2,15 @@ import keras
 import keras.ops as ops
 import numpy as np
 import math
+from bayesflow.utils import sum_except_batch
 from bayesflow.utils.serialization import serializable, serialize
 from bayesflow.types import Tensor
 
-from .elementwise_transform import ElementwiseTransform
+from .coupled_transform import CoupledTransform
 
 
 @serializable("bayesflow.adapters")
-class AsCorrelationMatrix(ElementwiseTransform):
+class AsCorrelationMatrix(CoupledTransform):
     """
     Constrains neural network predictions of a variable to a valid (symmetric, positive definite,
     unit diagonal) K x K correlation matrix, using the transforms explained by [1].
@@ -103,7 +104,7 @@ class AsCorrelationMatrix(ElementwiseTransform):
         if not inverse:
             ldj = -ldj
 
-        return self._sum_except_batch(ldj)
+        return sum_except_batch(ldj)
 
     def _normalization(self, x: Tensor) -> Tensor:
         """Computes sqrt(1 - sum_{j' < j} x[i, j']^2) for all i > j, returns a flat vector filled by row."""

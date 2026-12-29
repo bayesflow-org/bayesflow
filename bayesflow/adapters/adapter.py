@@ -126,7 +126,7 @@ class Adapter(MutableSequence[Transform]):
         return serialize(config)
 
     def forward(
-        self, data: dict[str, Any], *, log_det_jac: bool = False, **kwargs
+        self, data: dict[str, Any], *, log_det_jac: bool = False, reduce_log_det_jac: bool = True, **kwargs
     ) -> dict[str, Tensor] | tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Apply the transforms in the forward direction.
 
@@ -136,6 +136,9 @@ class Adapter(MutableSequence[Transform]):
             The data to be transformed.
         log_det_jac: bool, optional
             Whether to return the log determinant of the Jacobian of the transforms.
+        reduce_log_det_jac: bool, optional
+            Whether to sum the log determinant of the Jacobian of each variable over all but the first axis.
+            If False, it has one value per element of the variable. Default is True.
         **kwargs : dict
             Additional keyword arguments passed to each transform.
 
@@ -153,13 +156,13 @@ class Adapter(MutableSequence[Transform]):
         log_det_jac = {}
         for transform in self.transforms:
             transformed_data = transform(data, **kwargs)
-            log_det_jac = transform.log_det_jac(data, log_det_jac=log_det_jac, **kwargs)
+            log_det_jac = transform.log_det_jac(data, log_det_jac=log_det_jac, reduce=reduce_log_det_jac, **kwargs)
             data = transformed_data
 
         return data, log_det_jac
 
     def inverse(
-        self, data: dict[str, Any], *, log_det_jac: bool = False, **kwargs
+        self, data: dict[str, Any], *, log_det_jac: bool = False, reduce_log_det_jac: bool = True, **kwargs
     ) -> dict[str, Tensor] | tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Apply the transforms in the inverse direction.
 
@@ -169,6 +172,9 @@ class Adapter(MutableSequence[Transform]):
             The data to be transformed.
         log_det_jac: bool, optional
             Whether to return the log determinant of the Jacobian of the transforms.
+        reduce_log_det_jac: bool, optional
+            Whether to sum the log determinant of the Jacobian of each variable over all but the first axis.
+            If False, it has one value per element of the variable. Default is True.
         **kwargs : dict
             Additional keyword arguments passed to each transform.
 
@@ -186,7 +192,7 @@ class Adapter(MutableSequence[Transform]):
         log_det_jac = {}
         for transform in reversed(self.transforms):
             data = transform(data, inverse=True, **kwargs)
-            log_det_jac = transform.log_det_jac(data, log_det_jac, inverse=True, **kwargs)
+            log_det_jac = transform.log_det_jac(data, log_det_jac, inverse=True, reduce=reduce_log_det_jac, **kwargs)
 
         return data, log_det_jac
 

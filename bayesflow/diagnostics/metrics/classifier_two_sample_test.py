@@ -37,7 +37,7 @@ def classifier_two_sample_test(
     standardize: bool = True,
     mlp_widths: Sequence | Literal["auto"] = "auto",
     classifier: keras.Model | Callable[[], keras.Model] | None = None,
-    num_training_draws: int | None = None,
+    num_training_draws: int | None = 1,
     num_permutations: int = 0,
     seed: int | None = None,
     **kwargs,
@@ -129,7 +129,8 @@ def classifier_two_sample_test(
         or class weights and cannot be combined with a ``summary_network``. Default is None.
     num_training_draws : int, optional
         With several draws per condition, the number of draws per condition the classifier is trained on.
-        The held-out conditions are always evaluated with all draws. Default is None (train on all draws).
+        The held-out conditions are always evaluated with all draws. Default is 1, so that the classifier is
+        trained on balanced classes. None trains on all draws. Ignored without ``conditions``.
     num_permutations : int
         Number of label permutations for permutation p-values of the classification metric, the regression
         statistic and the AUC, with resolution ``1 / (num_permutations + 1)``. Default is 0 (no test).
@@ -161,10 +162,12 @@ def classifier_two_sample_test(
     params, labels, groups, conditions, num_draws, input_dims = _prepare_data(
         estimates, targets, conditions, summary_network, standardize
     )
-    if num_training_draws is not None and (conditions is None or not 1 <= num_training_draws <= num_draws):
+    if conditions is None:
+        num_training_draws = None  # no draws per condition to select from
+    if num_training_draws is not None and not 1 <= num_training_draws <= num_draws:
         raise ValueError(
-            f"num_training_draws must be between 1 and the number of draws per condition ({num_draws}) and needs "
-            f"conditions, but found num_training_draws={num_training_draws}."
+            f"num_training_draws must be between 1 and the number of draws per condition ({num_draws}), "
+            f"but found num_training_draws={num_training_draws}."
         )
 
     if mlp_widths == "auto":

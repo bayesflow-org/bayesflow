@@ -303,8 +303,6 @@ def test_classifier_two_sample_test_conditions():
     for num_training_draws in (0, draws + 1):
         with pytest.raises(ValueError, match="num_training_draws"):
             c2st(estimates=bad_draws, targets=theta, conditions=x, num_training_draws=num_training_draws)
-    with pytest.raises(ValueError, match="num_training_draws"):
-        c2st(estimates=theta, targets=theta, num_training_draws=1)
 
     # a split holding out a single condition is too small for the conformal test, which is skipped
     results = c2st(

@@ -33,8 +33,8 @@ class CholeskyFactor(keras.Layer):
 
         Examples
         --------
-        >>> PositiveDefinite().compute_input_shape((None, 3, 3))
-        6
+        >>> bf.links.CholeskyFactor().compute_input_shape((None, 3, 3))
+        (None, 6)
         """
         n = output_shape[-1]
         m = int(n * (n + 1) / 2)

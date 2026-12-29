@@ -561,18 +561,18 @@ class Adapter(MutableSequence[Transform]):
         >>> import keras
         >>>
         >>> @keras.saving.register_keras_serializable("custom")
-        >>> def forward_fn(x):
-        >>>     return x**2
+        ... def forward_fn(x):
+        ...     return x**2
         >>>
         >>> @keras.saving.register_keras_serializable("custom")
-        >>> def inverse_fn(x):
-        >>>     return x**0.5
+        ... def inverse_fn(x):
+        ...     return x**0.5
         >>>
         >>> adapter = bf.Adapter().apply_serializable(
-        >>>     "x",
-        >>>     forward=forward_fn,
-        >>>     inverse=inverse_fn,
-        >>> )
+        ...     "x",
+        ...     forward=forward_fn,
+        ...     inverse=inverse_fn,
+        ... )
         """
         transform = FilterTransform(
             transform_constructor=SerializableCustomTransform,

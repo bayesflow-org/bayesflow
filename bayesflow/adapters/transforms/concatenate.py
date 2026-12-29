@@ -28,10 +28,10 @@ class Concatenate(Transform):
     variables "x" and "y". We can then use concatenate in the following way
 
     >>> adapter = (
-        bf.Adapter()
-            .concatenate(["beta", "sigma"], into="inference_variables")
-            .concatenate(["x", "y"], into="summary_variables")
-    )
+    ...     bf.Adapter()
+    ...     .concatenate(["beta", "sigma"], into="inference_variables")
+    ...     .concatenate(["x", "y"], into="summary_variables")
+    ... )
     """
 
     has_permutation_jacobian: ClassVar[bool] = True

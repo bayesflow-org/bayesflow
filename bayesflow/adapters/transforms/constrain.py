@@ -44,10 +44,7 @@ class Constrain(ElementwiseTransform):
     1) Let sigma be the standard deviation of a normal distribution,
     then sigma should always be greater than zero.
 
-    >>> adapter = (
-        bf.Adapter()
-        .constrain("sigma", lower=0)
-    )
+    >>> adapter = bf.Adapter().constrain("sigma", lower=0)
 
     2) Suppose p is the parameter for a binomial distribution where p must be in
     [0,1] then we would constrain the neural network to estimate p in the following way.
@@ -55,6 +52,7 @@ class Constrain(ElementwiseTransform):
     >>> import bayesflow as bf
     >>> adapter = bf.Adapter()
     >>> adapter.constrain("p", lower=0, upper=1, method="sigmoid", inclusive="both")
+    Adapter([0: Constrain])
     """
 
     def __init__(

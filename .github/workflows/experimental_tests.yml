@@ -25,6 +25,8 @@ jobs:
 
     env:
       KERAS_BACKEND: ${{ matrix.backend }}
+      # A second sync in uv run would overwrite the h5py version required by TensorFlow.
+      UV_NO_SYNC: ${{ matrix.backend == 'tensorflow' }}
 
     steps:
       - name: Checkout Repository
@@ -51,7 +53,7 @@ jobs:
       - name: Install TensorFlow
         if: ${{ matrix.backend == 'tensorflow' }}
         run: |
-          uv pip install -U tensorflow
+          uv pip install tensorflow
 
       - name: Install PyTorch
         if: ${{ matrix.backend == 'torch' }}
@@ -91,6 +93,8 @@ jobs:
 
     env:
       KERAS_BACKEND: ${{ matrix.backend }}
+      # A second sync in uv run would overwrite the h5py version required by TensorFlow.
+      UV_NO_SYNC: ${{ matrix.backend == 'tensorflow' }}
 
     steps:
       - name: Checkout Repository
@@ -115,7 +119,7 @@ jobs:
       - name: Install TensorFlow
         if: ${{ matrix.backend == 'tensorflow' }}
         run: |
-          uv pip install -U tensorflow
+          uv pip install tensorflow
 
       - name: Install PyTorch
         if: ${{ matrix.backend == 'torch' }}

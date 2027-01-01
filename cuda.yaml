@@ -9,7 +9,7 @@ dependencies:
       - jupyter
       - jupyterlab
       - keras
-      - numpy
+      - numpy!=2.6.0
       - matplotlib
       - pre-commit
       - pytest
